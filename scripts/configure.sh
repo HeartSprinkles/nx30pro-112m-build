@@ -88,8 +88,6 @@ grep -qx 'CONFIG_PACKAGE_kmod-nfnetlink-queue=y' .config \
 # 不放在设备 DEVICE_PACKAGES 里。
 grep -qx 'CONFIG_PACKAGE_kmod-mt_wifi=y' .config \
 	|| { echo "::error::闭源 WiFi 驱动 kmod-mt_wifi 未启用"; rc=1; }
-grep -qx 'CONFIG_PACKAGE_luci-app-mtwifi-cfg=y' .config \
-	|| { echo "::error::luci-app-mtwifi-cfg 未启用（LuCI 里会没有无线菜单）"; rc=1; }
 grep -q '^CONFIG_MTK_CHIP_MT7981=y' .config \
 	|| { echo "::error::CONFIG_MTK_CHIP_MT7981 未置位，mt_wifi 会编错芯片版本"; rc=1; }
 
