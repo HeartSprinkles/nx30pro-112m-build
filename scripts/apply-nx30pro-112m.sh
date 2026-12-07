@@ -27,37 +27,24 @@ else
 	cat "$SRC/device/h3c_magic-nx30-pro-112m.mk" >> "$FILOGIC_MK"
 fi
 
-echo "==> [3/3] 给 NX30 Pro 的 MAC 获取加降级链"
-# 112M 布局不再保留 pdt_data_1 分区，而 stock 的 02_network 正是从
-# pdt_data_1 里读 ASCII 文件 ethaddr 来取 MAC 的。这里追加
-# Factory / u-boot 环境变量 的降级读取，避免刷机后 MAC 随机。
+echo "==> [3/3] 检查 MAC 获取源补丁上下文"
+# 112M layout removes pdt_data_1, which upstream uses for the original MAC.
+# Factory contains Wi-Fi calibration data; this project has not verified an
+# ethaddr encoding in Factory or U-Boot env. Do not invent an unverified fallback.
 NET="$TOP/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
-if [ -f "$NET" ]; then
-	python3 - "$NET" <<'PY'
-import sys, io
-
-path = sys.argv[1]
-old = "mtd_get_mac_ascii pdt_data_1 ethaddr"
-new = ("mtd_get_mac_ascii pdt_data_1 ethaddr 2>/dev/null || "
-       "mtd_get_mac_ascii Factory ethaddr 2>/dev/null || "
-       "fw_printenv -n ethaddr 2>/dev/null")
-
-with io.open(path, "r", encoding="utf-8") as f:
-    src = f.read()
-
-if new in src:
-    print("    已打过补丁，跳过")
-elif old not in src:
-    print("    WARNING: 未找到 '%s'，02_network 结构可能已变化" % old)
-    sys.exit(0)
-else:
-    src = src.replace(old, new)
-    with io.open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(src)
-    print("    已打补丁: %s" % path)
-PY
-else
-	echo "    WARNING: 未找到 $NET，跳过"
+if [ ! -f "$NET" ]; then
+  echo "ERROR: 找不到 $NET，无法确认上游 MAC 实现" >&2
+  exit 1
 fi
-
+python3 - "$NET" <<'PYMAC'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+expected = "wan_mac=$(mtd_get_mac_ascii pdt_data_1 ethaddr)"
+if text.count(expected) != 1:
+    print("ERROR: 上游 MAC 实现变化，需人工审查后再构建", file=sys.stderr)
+    sys.exit(1)
+print("已确认上游仍从 pdt_data_1 读取 MAC；未添加未经实机验证的 Factory/U-Boot 回退。")
+print("刷机前必须记录原机 MAC，并备份整片 Flash。")
+PYMAC
 echo "==> 完成"

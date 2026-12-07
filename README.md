@@ -50,7 +50,7 @@
 ├── configs/nx30pro-112m.config          # 增量配置（只写模板里没有的项）
 ├── device/h3c_magic-nx30-pro-112m.mk    # 设备定义，追加到 filogic.mk
 ├── dts/mt7981b-h3c-magic-nx30-pro-112m.dts   # 112M 分区设备树
-├── scripts/apply-nx30pro-112m.sh        # 注入 DTS/设备定义，含 MAC 降级补丁
+├── scripts/apply-nx30pro-112m.sh        # 注入 DTS/设备定义，并检查上游 MAC 读取实现
 └── scripts/configure.sh                 # 模板 → 裁设备 → 叠加增量 → defconfig → 硬校验
 ```
 
@@ -58,7 +58,7 @@
 
 1. **取模板**：`cp defconfig/mt7981-ax3000.config .config`
 2. **裁设备**：删掉模板里全部 92 个设备，只留 `h3c_magic-nx30-pro-112m`
-3. **注入 112M**：新 DTS、设备定义、`02_network` 的 MAC 降级
+3. **注入 112M**：新 DTS、设备定义，并检查上游 MAC 读取路径
 4. **加入 Honk feed**：构建 Honk 核心和 LuCI 管理界面
 
 软件包 / 工具链 / `CONFIG_DEVEL` / 闭源 WiFi 开关全部沿用模板，不覆盖。
@@ -82,9 +82,8 @@
 
 ⚠️ **两个副作用，必须知道：**
 
-1. **原机 MAC 会丢**。原厂固件把以太网 MAC 以文本形式存在 `pdt_data_1` 分区里，大分区布局不再有这个分区。
-   构建脚本给 `board.d/02_network` 打了降级补丁（`pdt_data_1` → `Factory` → U-Boot 环境变量），
-   但**刷机前请先记下原 MAC**，刷完后在 LuCI「网络 → 接口 → 设备」里核对，必要时手动填：
+1. **原机 MAC 来源会丢**。原厂固件把以太网 MAC 以文本形式存在 `pdt_data_1` 分区里，大分区布局不再有这个分区。
+   上游 `board.d/02_network` 仍从 `pdt_data_1` 读取 MAC。当前构建脚本不会假设 `Factory` 或 U-Boot 环境里存在可读的 `ethaddr`，因为这两个位置尚未在本机验证。刷机前必须记录原 MAC，刷后核对接口 MAC；如不正确，按记录手动恢复：
    ```sh
    # 在原厂/旧固件上执行
    mtd_get_mac_ascii pdt_data_1 ethaddr
