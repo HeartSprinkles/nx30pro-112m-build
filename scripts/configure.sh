@@ -53,8 +53,8 @@ grep -E '^CONFIG_(DEVEL|TOOLCHAINOPTS|TARGET_MULTI_PROFILE)=' .config || true
 echo "--- WiFi（MTK 闭源 mt_wifi，模板已统一开启）---"
 grep -E '^CONFIG_PACKAGE_(kmod-mt_wifi|mtwifi-cfg|mtwifi-cfg-ucode|luci-app-mtwifi-cfg)=|^CONFIG_MTK_(CHIP_MT7981|MT_WIFI|WARP_V2)=|^CONFIG_MTK_MT_WIFI_DRIVER_VERSION' .config || echo "（无）"
 echo "--- 主题 / 代理 ---"
-grep -E '^CONFIG_PACKAGE_(honk|luci-app-honk|v2ray-geoip|v2ray-geosite|kmod-veth|kmod-sched-bpf|kmod-nft-queue)=' .config || true
-grep -E '^CONFIG_KERNEL_(DEBUG_INFO_BTF|NET_CLS_ACT|NETFILTER_NETLINK_QUEUE)=' .config || true
+grep -E '^CONFIG_PACKAGE_(honk|luci-app-honk|v2ray-geoip|v2ray-geosite|kmod-veth|kmod-sched-bpf|kmod-nft-queue|kmod-sched-core|kmod-nfnetlink-queue)=' .config || true
+grep -E '^CONFIG_KERNEL_DEBUG_INFO_BTF=' .config || true
 echo "--- 编译缓存 ---"
 grep -E '^CONFIG_CCACHE=' .config || true
 echo "============================================="
@@ -80,10 +80,10 @@ grep -qx 'CONFIG_PACKAGE_luci-app-honk=y' .config \
 	|| { echo "::error::Honk LuCI 管理界面未被选中"; rc=1; }
 grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config \
 	|| { echo "::error::内核 BTF 未启用，Honk 无法加载 CO-RE eBPF"; rc=1; }
-grep -qx 'CONFIG_KERNEL_NET_CLS_ACT=y' .config \
-	|| { echo "::error::NET_CLS_ACT 未启用，Honk eBPF 调度器能力不完整"; rc=1; }
-grep -qx 'CONFIG_KERNEL_NETFILTER_NETLINK_QUEUE=y' .config \
-	|| { echo "::error::NFQUEUE 未启用，Honk 依赖的网络队列能力不完整"; rc=1; }
+grep -qx 'CONFIG_PACKAGE_kmod-sched-core=y' .config \
+	|| { echo "::error::Honk 需要 kmod-sched-core 提供 NET_CLS_ACT"; rc=1; }
+grep -qx 'CONFIG_PACKAGE_kmod-nfnetlink-queue=y' .config \
+	|| { echo "::error::Honk 需要 NFQUEUE 内核模块"; rc=1; }
 
 # WiFi：本树用的是 MTK 闭源 mt_wifi（mtk-openwrt-feeds），不是开源 mt76。
 # 它由模板统一开启（CONFIG_PACKAGE_kmod-mt_wifi / mtwifi-cfg / luci-app-mtwifi-cfg），
