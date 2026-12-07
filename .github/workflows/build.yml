@@ -20,8 +20,8 @@ env:
   GEO_FEED: https://github.com/kenzok8/small
   DEVICE: h3c_magic-nx30-pro-112m
   TZ: Asia/Shanghai
-  # 改这个值可以强制让编译缓存失效（源码大版本升级、gcc 变动时用）
-  CACHE_VER: v1
+  # 仅当源码/工具链不兼容时递增；默认缓存复用同一 25.12 分支。
+  CACHE_VER: v2
 
 jobs:
   build:
@@ -59,46 +59,69 @@ jobs:
             python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
             texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd time
 
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-${{ env.REPO_BRANCH }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ env.REPO_BRANCH }}-
-
       - name: Clone ImmortalWrt source
         run: |
           git clone --depth 1 -b "${REPO_BRANCH}" "${REPO_URL}" openwrt
           cd openwrt
           echo "source commit: $(git log -1 --pretty='%H %s')"
           echo "kernel: $(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)"
+          source_sha=$(git rev-parse HEAD)
+          kernel_version=$(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)
+          toolchain_version=$(sed -n 's/^GCC_VERSION:=//p' include/kernel-build.mk | head -1)
+          toolchain_version=${toolchain_version:-unknown}
+          {
+            echo "source_sha=$source_sha"
+            echo "kernel_version=$kernel_version"
+            echo "toolchain_version=$toolchain_version"
+          } >> "$GITHUB_ENV"
 
-      # 关键提速点：工具链(交叉编译器) + host 工具 是单次构建里最贵的一段
-      # (约 45~60 分钟)。它们只跟源码分支/gcc 版本有关，跟我们的 DTS/软件包无关，
-      # 缓存下来后续构建直接复用，不用每次从头编。
-      # dl/ 是源码包缓存，命中后能省掉几分钟下载，也避免上游抽风导致失败。
-      - name: Restore build cache (dl + toolchain + host tools)
-        id: buildcache
+      - name: Restore ccache
+        id: ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**') }}-
+            ccache-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-
+
+      - name: Prepare ccache
+        run: |
+          ccache -M 2G
+          ccache -z
+
+      # 下载缓存按源码版本复用；host 和交叉工具链仅按完全相同的源码与配置复用。
+      - name: Restore download cache
+        id: dlcache
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: owrt-dl-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ github.run_id }}
+          restore-keys: |
+            owrt-dl-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-
+            owrt-dl-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-
+
+      - name: Restore host and toolchain cache
+        id: toolchaincache
         uses: actions/cache@v4
         with:
           path: |
-            openwrt/dl
             openwrt/build_dir/host
             openwrt/build_dir/toolchain-*
             openwrt/staging_dir/host
             openwrt/staging_dir/toolchain-*
-          key: owrt-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ hashFiles('configs/**', 'device/**', 'dts/**') }}
+          key: owrt-toolchain-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**', 'scripts/**') }}-${{ github.run_id }}
           restore-keys: |
-            owrt-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-
+            owrt-toolchain-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**', 'scripts/**') }}-
+            owrt-toolchain-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-
 
-      - name: Cache status
+      - name: Report cache status
         run: |
-          if [ "${{ steps.buildcache.outputs.cache-hit }}" = "true" ]; then
-            echo "✅ 命中缓存：跳过工具链/host 工具编译"
-          else
-            echo "❌ 未命中（首次或配置有变更），本次会全量编工具链"
-          fi
+          echo "ccache exact hit: ${{ steps.ccache.outputs.cache-hit }}"
+          echo "download cache exact hit: ${{ steps.dlcache.outputs.cache-hit }}"
+          echo "toolchain cache exact hit: ${{ steps.toolchaincache.outputs.cache-hit }}"
+          echo "source: ${{ env.source_sha }}"
+          echo "kernel: ${{ env.kernel_version }}; toolchain: ${{ env.toolchain_version }}"
 
       - name: Add honk feed
         run: |
@@ -138,11 +161,9 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt
-          # 限制 ccache 体积，避免把它和工具链缓存一起撑爆 GitHub 的 10GB 缓存额度
-          ccache -M 2G >/dev/null 2>&1 || true
-          ccache -z >/dev/null 2>&1 || true
           make -j"$(nproc)" 2>&1 | tee build.log
-          ccache -s || true
+          ccache -s
+          du -sh ~/.ccache openwrt/dl openwrt/build_dir/host openwrt/staging_dir/host || true
 
       - name: Upload build log (on failure)
         if: failure()
