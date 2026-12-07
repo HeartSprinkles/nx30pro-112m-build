@@ -9,7 +9,7 @@
 | 分区 | **112M 大分区**布局（`ubi` 从 64M 扩到 112M，吃掉 `pdt_data`/`pdt_data_1`/`exp`/`plugin`） |
 | WiFi | MTK 闭源 **`mt_wifi`**（mtk-openwrt-feeds），不是开源 mt76 |
 | 主题 | `luci-theme-argon`（源码模板自带，已默认启用） |
-| 代理 | [nikkinikki-org/OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki)（mihomo 透明代理，含 `mihomo-meta` 内核） |
+| 代理 | [kenzok8/openwrt-honk](https://github.com/kenzok8/openwrt-honk)（Honk eBPF 透明代理及 LuCI 管理界面） |
 | 刷写 | 通过 [Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) 的 U-Boot Web UI 刷入 |
 
 ---
@@ -30,7 +30,7 @@
    ```
 
 3. 打开仓库 → **Actions** 标签 → 左侧 `Build ImmortalWrt (NX30 Pro 112M)` → **Run workflow**。
-4. 约 1.5~3 小时后（实测 1 小时 32 分；`mihomo-meta` 要从源码编译），在本次运行页面的 **Artifacts** 下载 `immortalwrt-h3c_magic-nx30-pro-112m`。
+4. 约 1.5~3 小时后（实测 1 小时 32 分），在本次运行页面的 **Artifacts** 下载 `immortalwrt-h3c_magic-nx30-pro-112m`。
    也可以打 tag 触发：`git tag v1.0 && git push origin v1.0`。
 
 > **每次构建成功都会自动发布 Release**（无需手动操作）：手动触发时 tag 为
@@ -59,12 +59,11 @@
 1. **取模板**：`cp defconfig/mt7981-ax3000.config .config`
 2. **裁设备**：删掉模板里全部 92 个设备，只留 `h3c_magic-nx30-pro-112m`
 3. **注入 112M**：新 DTS、设备定义、`02_network` 的 MAC 降级
-4. **加一个 feed**：nikki
+4. **加入 Honk feed**：构建 Honk 核心和 LuCI 管理界面
 
 软件包 / 工具链 / `CONFIG_DEVEL` / 闭源 WiFi 开关全部沿用模板，不覆盖。
 
-> 想先验证配置、不花 2 小时编译，就跑 `Config Check (no build)` 工作流，
-> 2 分钟生成 `.config` 并做硬校验（设备唯一性、nikki、mt_wifi 等）。
+> Honk 基于 eBPF，启动前请确认内核配置满足 Honk 的要求（尤其 BTF、BPF 与调度器支持）。如配置检查通过但核心运行检查未通过，不要直接启用服务。
 
 ---
 
@@ -79,7 +78,7 @@
 0x0580000   112M      ubi            ← 原厂 64M，这里扩到 112M
 ```
 
-原厂的 `pdt_data` / `pdt_data_1` / `exp` / `plugin` 四个分区被合并进 `ubi`，这就是多出来的 48M 空间（主要给 overlay / Docker / nikki 规则等）。
+原厂的 `pdt_data` / `pdt_data_1` / `exp` / `plugin` 四个分区被合并进 `ubi`，这就是多出来的 48M 空间（主要给 overlay / Docker / Honk 路由数据等）。
 
 ⚠️ **两个副作用，必须知道：**
 
@@ -162,7 +161,7 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 ## 五、开机后
 
 - **主题**：`luci-theme-argon`（模板自带）。
-- **nikki**：菜单「服务 → Nikki」，导入订阅后开启即可；内核是 `mihomo`（本固件里由 `mihomo-meta` 提供）。
+- **Honk**：菜单「服务 → Honk」，先完成初始化与系统检查，再配置节点和路由并启动。Honk 基于 eBPF；要求内核 6.12+、BTF 与相应 eBPF 配置。
 - **overlay 空间**：`df -h` 应能看到 ~110M 左右的可用空间。
 
 ---

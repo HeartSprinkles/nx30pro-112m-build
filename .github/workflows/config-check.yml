@@ -2,7 +2,7 @@ name: Config Check (no build)
 
 # 只做「克隆 → feeds → 注入设备 → 生成 .config → 校验」，不编译。
 # 目的：在花 2~3 小时编译之前，先确认配置（设备是否被选中、裁剪是否生效、
-# 主题/nikki 是否进来）是对的。产物里会带上完整的 .config 供审阅。
+# 主题/honk 是否进来）是对的。产物里会带上完整的 .config 供审阅。
 
 on:
   workflow_dispatch:
@@ -13,7 +13,8 @@ permissions:
 env:
   REPO_URL: https://github.com/chasey-dev/immortalwrt-mt798x-rebase
   REPO_BRANCH: '25.12'
-  NIKKI_FEED: https://github.com/nikkinikki-org/OpenWrt-nikki
+  HONK_FEED: https://github.com/kenzok8/openwrt-honk
+  GEO_FEED: https://github.com/kenzok8/small
   DEVICE: h3c_magic-nx30-pro-112m
   TZ: Asia/Shanghai
 
@@ -42,10 +43,14 @@ jobs:
           echo "source commit: $(git log -1 --pretty='%H %s')"
           echo "kernel: $(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)"
 
-      - name: Add nikki feed
+      - name: Add honk feed
         run: |
           cd openwrt
-          echo "src-git nikki ${NIKKI_FEED};main" >> feeds.conf.default
+          echo "src-git honk https://github.com/kenzok8/openwrt-honk.git;main" >> feeds.conf.default
+          echo "src-git small ${GEO_FEED}.git;master" >> feeds.conf.default
+          ./scripts/feeds update honk small
+          ./scripts/feeds install -a -p honk
+          ./scripts/feeds install -a -p small
 
       - name: Update and install feeds
         run: |
@@ -80,7 +85,7 @@ jobs:
             grep -E '^CONFIG_PACKAGE_(kmod-mt_wifi|mtwifi-cfg|mtwifi-cfg-ucode|luci-app-mtwifi-cfg)=|^CONFIG_MTK_(CHIP_MT7981|MT_WIFI_DRIVER_VERSION)' .config || echo "  （无）"
             echo
             echo "主题 / 代理:"
-            grep -E '^CONFIG_PACKAGE_(luci-app-nikki|nikki|mihomo)' .config || echo "  （无）"
+            grep -E '^CONFIG_PACKAGE_(honk|luci-app-honk|v2ray-geoip|v2ray-geosite)' .config || echo "  （无）"
             echo
             echo ".config 总行数: $(wc -l < .config)"
           } | tee /tmp/config-report.txt

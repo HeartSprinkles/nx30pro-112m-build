@@ -16,7 +16,8 @@ concurrency:
 env:
   REPO_URL: https://github.com/chasey-dev/immortalwrt-mt798x-rebase
   REPO_BRANCH: '25.12'
-  NIKKI_FEED: https://github.com/nikkinikki-org/OpenWrt-nikki
+  HONK_FEED: https://github.com/kenzok8/openwrt-honk
+  GEO_FEED: https://github.com/kenzok8/small
   DEVICE: h3c_magic-nx30-pro-112m
   TZ: Asia/Shanghai
   # 改这个值可以强制让编译缓存失效（源码大版本升级、gcc 变动时用）
@@ -99,12 +100,14 @@ jobs:
             echo "❌ 未命中（首次或配置有变更），本次会全量编工具链"
           fi
 
-      - name: Add nikki feed
+      - name: Add honk feed
         run: |
           cd openwrt
-          echo "src-git nikki ${NIKKI_FEED};main" >> feeds.conf.default
-          echo "--- feeds.conf.default ---"
-          cat feeds.conf.default
+          echo "src-git honk https://github.com/kenzok8/openwrt-honk.git;main" >> feeds.conf.default
+          echo "src-git small ${GEO_FEED}.git;master" >> feeds.conf.default
+          ./scripts/feeds update honk small
+          ./scripts/feeds install -a -p honk
+          ./scripts/feeds install -a -p small
 
       - name: Update and install feeds
         run: |
@@ -123,7 +126,7 @@ jobs:
           bash scripts/configure.sh openwrt
           cd openwrt
           echo "--- 关键行 ---"
-          grep -E 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y|CONFIG_PACKAGE_(luci-app-nikki|mihomo)|CONFIG_CCACHE|CONFIG_DEVEL' .config || true
+          grep -E 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y|CONFIG_PACKAGE_(luci-app-honk|honk|v2ray-geoip|v2ray-geosite)|CONFIG_KERNEL_(DEBUG_INFO_BTF|NET_CLS_ACT|NETFILTER_NETLINK_QUEUE)|CONFIG_CCACHE|CONFIG_DEVEL' .config || true
 
       - name: Download package sources
         continue-on-error: true
@@ -160,7 +163,7 @@ jobs:
           echo "manifest: $MAN"
           rc=0
           for p in kmod-mt_wifi mtwifi-cfg-ucode luci-app-mtwifi-cfg \
-                   luci-app-nikki nikki mihomo; do
+                   luci-app-honk honk v2ray-geoip v2ray-geosite; do
             if grep -qE "^${p}[[:space:]-]" "$MAN"; then
               echo "✓ $p"
             else
@@ -175,7 +178,7 @@ jobs:
           fi
           if [ "$rc" != "0" ]; then
             echo "--- 实际包含的相关包 ---"
-            grep -iE "mt_wifi|mtwifi|mt79|wpad|nikki|mihomo" "$MAN" || true
+            grep -iE "mt_wifi|mtwifi|mt79|wpad|honk|v2ray-geo" "$MAN" || true
             exit 1
           fi
           echo "--- WiFi 相关包 ---"
@@ -229,7 +232,7 @@ jobs:
             | 分区 | 112M 大分区（`ubi` 0x580000 + 0x7000000） |
             | WiFi | MTK 闭源 **mt_wifi**（`kmod-mt_wifi` + `mtwifi-cfg-ucode` + `luci-app-mtwifi-cfg`），不含 mt76 |
             | 主题 | luci-theme-argon（模板自带） |
-            | 代理 | nikki + mihomo |
+            | 代理 | honk (eBPF core) + luci-app-honk |
             | 构建 | Actions run `${{ github.run_id }}` |
 
             ### 刷机

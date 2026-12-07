@@ -3,7 +3,7 @@
 # 用源码自带的 defconfig/mt7981-ax3000.config 生成 .config
 #   1) 以模板为基准（保留它的全部软件包 / 工具链 / DEVEL 等设置）
 #   2) 只把设备列表裁到我们这一个
-#   3) 叠加 configs/nx30pro-112m.config（主题、nikki 等增量）
+#   3) 叠加 configs/nx30pro-112m.config（主题、Honk 等增量）
 #   4) make defconfig 并输出校验信息
 #
 # 用法: bash scripts/configure.sh <openwrt 源码目录>
@@ -53,7 +53,8 @@ grep -E '^CONFIG_(DEVEL|TOOLCHAINOPTS|TARGET_MULTI_PROFILE)=' .config || true
 echo "--- WiFi（MTK 闭源 mt_wifi，模板已统一开启）---"
 grep -E '^CONFIG_PACKAGE_(kmod-mt_wifi|mtwifi-cfg|mtwifi-cfg-ucode|luci-app-mtwifi-cfg)=|^CONFIG_MTK_(CHIP_MT7981|MT_WIFI|WARP_V2)=|^CONFIG_MTK_MT_WIFI_DRIVER_VERSION' .config || echo "（无）"
 echo "--- 主题 / 代理 ---"
-grep -E '^CONFIG_PACKAGE_(luci-app-nikki|nikki|mihomo|luci-i18n-nikki-zh-cn)=' .config || true
+grep -E '^CONFIG_PACKAGE_(honk|luci-app-honk|v2ray-geoip|v2ray-geosite|kmod-veth|kmod-sched-bpf|kmod-nft-queue)=' .config || true
+grep -E '^CONFIG_KERNEL_(DEBUG_INFO_BTF|NET_CLS_ACT|NETFILTER_NETLINK_QUEUE)=' .config || true
 echo "--- 编译缓存 ---"
 grep -E '^CONFIG_CCACHE=' .config || true
 echo "============================================="
@@ -73,10 +74,16 @@ fi
 n=$(grep -c '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y' .config || true)
 [ "$n" = "1" ] || { echo "::error::设备条目应为 1 个，实际 ${n} 个（裁剪失效？）"; rc=1; }
 
-grep -qx 'CONFIG_PACKAGE_luci-app-nikki=y' .config \
-	|| { echo "::error::luci-app-nikki 未被选中"; rc=1; }
-grep -qE '^CONFIG_PACKAGE_mihomo(-meta)?=y' .config \
-	|| { echo "::error::mihomo 内核未被选中"; rc=1; }
+grep -qx 'CONFIG_PACKAGE_honk=y' .config \
+	|| { echo "::error::Honk 核心 honk 未被选中"; rc=1; }
+grep -qx 'CONFIG_PACKAGE_luci-app-honk=y' .config \
+	|| { echo "::error::Honk LuCI 管理界面未被选中"; rc=1; }
+grep -qx 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config \
+	|| { echo "::error::内核 BTF 未启用，Honk 无法加载 CO-RE eBPF"; rc=1; }
+grep -qx 'CONFIG_KERNEL_NET_CLS_ACT=y' .config \
+	|| { echo "::error::NET_CLS_ACT 未启用，Honk eBPF 调度器能力不完整"; rc=1; }
+grep -qx 'CONFIG_KERNEL_NETFILTER_NETLINK_QUEUE=y' .config \
+	|| { echo "::error::NFQUEUE 未启用，Honk 依赖的网络队列能力不完整"; rc=1; }
 
 # WiFi：本树用的是 MTK 闭源 mt_wifi（mtk-openwrt-feeds），不是开源 mt76。
 # 它由模板统一开启（CONFIG_PACKAGE_kmod-mt_wifi / mtwifi-cfg / luci-app-mtwifi-cfg），
@@ -100,7 +107,7 @@ fi
 if [ "$rc" != "0" ]; then
 	echo
 	echo "--- 诊断 ---"
-	grep -E 'h3c|nikki|mihomo|mt79|wpad' .config || true
+	grep -E 'h3c|honk|v2ray-geo|mt79|wpad' .config || true
 	exit 1
 fi
 
