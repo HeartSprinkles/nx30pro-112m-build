@@ -33,8 +33,13 @@ echo "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${DEV}=y" >> .config
 
 echo "==> [3/4] 叠加增量配置"
 while IFS= read -r line; do
-  [[ $line == CONFIG_*=* ]] || continue
-  key=${line%%=*}
+  if [[ $line =~ ^(CONFIG_[A-Za-z0-9_-]+)= ]]; then
+    key=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^'# '(CONFIG_[A-Za-z0-9_-]+)' is not set'$ ]]; then
+    key=${BASH_REMATCH[1]}
+  else
+    continue
+  fi
   sed -i "/^${key}=/d; /^# ${key} is not set$/d" .config
   printf '%s\n' "$line" >> .config
 done < "$SRC/configs/nx30pro-112m.config"
@@ -85,6 +90,8 @@ while IFS= read -r package; do
     rc=1
   }
 done < "$SRC/configs/required-packages.txt"
+grep -Fxq 'CONFIG_KERNEL_DEBUG_INFO_BTF=y' .config \
+  || { echo '::error::Honk CO-RE requires kernel BTF'; rc=1; }
 grep -q '^CONFIG_MTK_CHIP_MT7981=y' .config \
 	|| { echo "::error::CONFIG_MTK_CHIP_MT7981 未置位，mt_wifi 会编错芯片版本"; rc=1; }
 
