@@ -32,7 +32,12 @@ echo "    移除设备条目 ${before} 条"
 echo "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${DEV}=y" >> .config
 
 echo "==> [3/4] 叠加增量配置"
-cat "$SRC/configs/nx30pro-112m.config" >> .config
+while IFS= read -r line; do
+  [[ $line == CONFIG_*=* ]] || continue
+  key=${line%%=*}
+  sed -i "/^${key}=/d; /^# ${key} is not set$/d" .config
+  printf '%s\n' "$line" >> .config
+done < "$SRC/configs/nx30pro-112m.config"
 
 echo "==> [4/4] make defconfig"
 make defconfig
@@ -74,20 +79,12 @@ fi
 n=$(grep -c '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y' .config || true)
 [ "$n" = "1" ] || { echo "::error::设备条目应为 1 个，实际 ${n} 个（裁剪失效？）"; rc=1; }
 
-grep -qx 'CONFIG_PACKAGE_honk=y' .config \
-	|| { echo "::error::Honk 核心 honk 未被选中"; rc=1; }
-grep -qx 'CONFIG_PACKAGE_luci-app-honk=y' .config \
-	|| { echo "::error::Honk LuCI 管理界面未被选中"; rc=1; }
-grep -qx 'CONFIG_PACKAGE_kmod-sched-core=y' .config \
-	|| { echo "::error::Honk 需要 kmod-sched-core 提供 NET_CLS_ACT"; rc=1; }
-grep -qx 'CONFIG_PACKAGE_kmod-nfnetlink-queue=y' .config \
-	|| { echo "::error::Honk 需要 NFQUEUE 内核模块"; rc=1; }
-
-# WiFi：本树用的是 MTK 闭源 mt_wifi（mtk-openwrt-feeds），不是开源 mt76。
-# 它由模板统一开启（CONFIG_PACKAGE_kmod-mt_wifi / mtwifi-cfg / luci-app-mtwifi-cfg），
-# 不放在设备 DEVICE_PACKAGES 里。
-grep -qx 'CONFIG_PACKAGE_kmod-mt_wifi=y' .config \
-	|| { echo "::error::闭源 WiFi 驱动 kmod-mt_wifi 未启用"; rc=1; }
+while IFS= read -r package; do
+  grep -Fxq "CONFIG_PACKAGE_${package}=y" .config || {
+    echo "::error::必需包未进入最终配置: $package"
+    rc=1
+  }
+done < "$SRC/configs/required-packages.txt"
 grep -q '^CONFIG_MTK_CHIP_MT7981=y' .config \
 	|| { echo "::error::CONFIG_MTK_CHIP_MT7981 未置位，mt_wifi 会编错芯片版本"; rc=1; }
 

@@ -1,0 +1,12 @@
+kmod-mt_wifi
+mtwifi-cfg-ucode
+luci-app-mtwifi-cfg
+honk
+luci-app-honk
+v2ray-geoip
+v2ray-geosite
+kmod-veth
+kmod-sched-core
+kmod-sched-bpf
+kmod-nft-queue
+kmod-nfnetlink-queue

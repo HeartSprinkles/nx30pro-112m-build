@@ -1,51 +1,37 @@
-name: Build ImmortalWrt (NX30 Pro 112M)
+name: NX30 Pro 112 MiB CI
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - 'v*'
+    inputs:
+      mode:
+        description: Config check or full firmware build (never publishes)
+        type: choice
+        options: [check, build]
+        default: check
+        required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: nx30-${{ github.ref }}-${{ inputs.mode }}
   cancel-in-progress: true
 
-env:
-  REPO_URL: https://github.com/chasey-dev/immortalwrt-mt798x-rebase
-  REPO_BRANCH: '25.12'
-  HONK_FEED: https://github.com/kenzok8/openwrt-honk
-  GEO_FEED: https://github.com/kenzok8/small
-  DEVICE: h3c_magic-nx30-pro-112m
-  TZ: Asia/Shanghai
-  # 仅当源码/工具链不兼容时递增；默认缓存复用同一 25.12 分支。
-  CACHE_VER: v2
-
 jobs:
-  build:
-    name: Build ${{ github.ref_name }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
-
+  firmware:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.mode == 'build' && 350 || 30 }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Prepare runner (info + free disk)
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install configuration prerequisites
+        if: inputs.mode == 'check'
         run: |
-          echo "CPU: $(nproc)  RAM: $(free -h | awk '/Mem:/{print $2}')"
-          df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/hostedtoolcache \
-                      /opt/ghc /usr/local/share/boost /usr/local/.ghcup /opt/az
-          sudo apt-get -qq clean
-          sudo rm -rf /var/lib/apt/lists/*
-          df -h /
-
-      # 模板开了 CONFIG_DEVEL + CONFIG_TOOLCHAINOPTS，工具链会按源码自带的配置重建，
-      # 因此这里用 ImmortalWrt 官方文档的完整依赖列表，避免缺 host 依赖导致中途失败。
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential gawk gettext libncurses-dev libssl-dev python3-setuptools rsync unzip zlib1g-dev bison flex
       - name: Install build dependencies
+        if: inputs.mode == 'build'
         run: |
           sudo apt-get update -qq
           sudo apt-get -y install --no-install-recommends \
@@ -59,209 +45,49 @@ jobs:
             python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
             texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd time
 
-      - name: Clone ImmortalWrt source
+      - name: Validate source and configuration before compilation
         run: |
-          git clone --depth 1 -b "${REPO_BRANCH}" "${REPO_URL}" openwrt
-          cd openwrt
-          echo "source commit: $(git log -1 --pretty='%H %s')"
-          echo "kernel: $(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)"
-          source_sha=$(git rev-parse HEAD)
-          kernel_version=$(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)
-          toolchain_version=$(sed -n 's/^GCC_VERSION:=//p' include/kernel-build.mk | head -1)
-          toolchain_version=${toolchain_version:-unknown}
-          {
-            echo "source_sha=$source_sha"
-            echo "kernel_version=$kernel_version"
-            echo "toolchain_version=$toolchain_version"
-          } >> "$GITHUB_ENV"
-
-      - name: Restore ccache
-        id: ccache
+          bash scripts/prepare.sh openwrt
+          mkdir -p verified-config
+          cp openwrt/.config verified-config/firmware.config
+          cp configs/sources.lock verified-config/
+          git rev-parse HEAD > verified-config/builder.commit
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'check'
+        with:
+          name: nx30-config
+          path: verified-config/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Restore bounded compiler cache
+        if: inputs.mode == 'build'
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**') }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**') }}-
-            ccache-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-
-
-      - name: Prepare ccache
-        run: |
-          ccache -M 2G
-          ccache -z
-
-      # 下载缓存按源码版本复用；host 和交叉工具链仅按完全相同的源码与配置复用。
-      - name: Restore download cache
-        id: dlcache
-        uses: actions/cache@v4
-        with:
-          path: openwrt/dl
-          key: owrt-dl-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ github.run_id }}
-          restore-keys: |
-            owrt-dl-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-
-            owrt-dl-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-
-
-      - name: Restore host and toolchain cache
-        id: toolchaincache
-        uses: actions/cache@v4
-        with:
-          path: |
-            openwrt/build_dir/host
-            openwrt/build_dir/toolchain-*
-            openwrt/staging_dir/host
-            openwrt/staging_dir/toolchain-*
-          key: owrt-toolchain-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**', 'scripts/**') }}-${{ github.run_id }}
-          restore-keys: |
-            owrt-toolchain-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-${{ hashFiles('configs/**', 'device/**', 'dts/**', 'scripts/**') }}-
-            owrt-toolchain-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ env.source_sha }}-${{ env.kernel_version }}-${{ env.toolchain_version }}-
-
-      - name: Report cache status
-        run: |
-          echo "ccache exact hit: ${{ steps.ccache.outputs.cache-hit }}"
-          echo "download cache exact hit: ${{ steps.dlcache.outputs.cache-hit }}"
-          echo "toolchain cache exact hit: ${{ steps.toolchaincache.outputs.cache-hit }}"
-          echo "source: ${{ env.source_sha }}"
-          echo "kernel: ${{ env.kernel_version }}; toolchain: ${{ env.toolchain_version }}"
-
-      - name: Add honk feed
-        run: |
-          cd openwrt
-          echo "src-git honk https://github.com/kenzok8/openwrt-honk.git;main" >> feeds.conf.default
-          echo "src-git small ${GEO_FEED}.git;master" >> feeds.conf.default
-          ./scripts/feeds update honk small
-          ./scripts/feeds install -a -p honk
-          ./scripts/feeds install -a -p small
-
-      - name: Update and install feeds
-        run: |
-          cd openwrt
-          ./scripts/feeds update -a
-          ./scripts/feeds install -a
-
-      - name: Apply NX30 Pro 112M support
-        run: bash scripts/apply-nx30pro-112m.sh openwrt
-
-      # 以源码自带的 defconfig/mt7981-ax3000.config 为基准，
-      # 保留其全部软件包/工具链/DEVEL 设置，只把设备列表裁到我们这一个。
-      # 所有硬性校验都在 scripts/configure.sh 里（与 config-check 工作流共用）。
-      - name: Configure
-        run: |
-          bash scripts/configure.sh openwrt
-          cd openwrt
-          echo "--- 关键行 ---"
-          grep -E 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y|CONFIG_PACKAGE_(luci-app-honk|honk|v2ray-geoip|v2ray-geosite)|CONFIG_KERNEL_(DEBUG_INFO_BTF|NET_CLS_ACT|NETFILTER_NETLINK_QUEUE)|CONFIG_CCACHE|CONFIG_DEVEL' .config || true
-
-      - name: Download package sources
-        continue-on-error: true
-        run: |
-          cd openwrt
-          make -j"$(nproc)" download
-
-      - name: Build firmware
+          key: nx30-ccache-v3-${{ runner.os }}-${{ runner.arch }}-24.04-${{ hashFiles('configs/sources.lock', 'configs/*.config') }}
+      - name: Compile firmware
+        if: inputs.mode == 'build'
         run: |
           set -o pipefail
+          export CCACHE_DIR="$HOME/.ccache" CCACHE_MAXSIZE=1500M
           cd openwrt
-          make -j"$(nproc)" 2>&1 | tee build.log
-          ccache -s
-          du -sh ~/.ccache openwrt/dl openwrt/build_dir/host openwrt/staging_dir/host || true
-
-      - name: Upload build log (on failure)
-        if: failure()
-        uses: actions/upload-artifact@v4
+          df -h .
+          make -j"$(nproc)" 2>&1 | tee ../build.log
+      - name: Verify and collect images
+        if: inputs.mode == 'build'
+        run: python3 scripts/verify-images.py openwrt/bin/targets/mediatek/filogic artifacts verified-config
+      - uses: actions/upload-artifact@v4
+        if: inputs.mode == 'build'
         with:
-          name: build-log
-          path: openwrt/build.log
-          if-no-files-found: ignore
-
-      # .config / config.buildinfo 在 ImmortalWrt 里会被裁剪，不可靠；
-      # .manifest 才是最终进镜像的包清单。
-      # WiFi 走 MTK 闭源 mt_wifi（mtk-openwrt-feeds），不是开源 mt76。
-      - name: Verify image contents
-        run: |
-          cd openwrt/bin/targets/mediatek/filogic
-          MAN="$(ls *.manifest 2>/dev/null | head -1 || true)"
-          if [ -z "$MAN" ]; then echo "::warning::未找到 .manifest，跳过校验"; exit 0; fi
-          echo "manifest: $MAN"
-          rc=0
-          for p in kmod-mt_wifi mtwifi-cfg-ucode luci-app-mtwifi-cfg \
-                   luci-app-honk honk v2ray-geoip v2ray-geosite; do
-            if grep -qE "^${p}[[:space:]-]" "$MAN"; then
-              echo "✓ $p"
-            else
-              echo "::error::镜像里缺少 $p"
-              rc=1
-            fi
-          done
-          # 反向检查：mt76 与 mt_wifi 抢同一硬件，不能共存
-          if grep -qE '^kmod-mt7915e[[:space:]-]' "$MAN"; then
-            echo "::error::镜像里同时出现 kmod-mt7915e（开源 mt76），会与 mt_wifi 冲突"
-            rc=1
-          fi
-          if [ "$rc" != "0" ]; then
-            echo "--- 实际包含的相关包 ---"
-            grep -iE "mt_wifi|mtwifi|mt79|wpad|honk|v2ray-geo" "$MAN" || true
-            exit 1
-          fi
-          echo "--- WiFi 相关包 ---"
-          grep -iE "mt_wifi|mtwifi|wpad" "$MAN"
-
-      - name: Collect firmware
-        run: |
-          mkdir -p artifacts
-          ls -lh openwrt/bin/targets/mediatek/filogic/
-          find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -type f \
-            \( -name '*sysupgrade.itb' -o -name '*recovery.itb' -o -name 'sha256sums' \
-               -o -name 'profiles.json' -o -name 'config.buildinfo' -o -name '*.manifest' \
-               -o -name 'feeds.buildinfo' \) \
-            -exec cp -v {} artifacts/ \;
-          ls -lh artifacts/
-
-      - name: Upload firmware artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: immortalwrt-${{ env.DEVICE }}
-          path: artifacts/*
+          name: nx30-112m-firmware
+          path: artifacts/
           if-no-files-found: error
-          compression-level: 6
-
-      # 每次构建成功都发 Release（不再只限打 tag）。
-      # 打 tag 触发时用该 tag；手动触发时用 v25.12-112m-YYYYMMDD-HHMM。
-      - name: Make release tag
-        id: rel
-        run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            tag="${GITHUB_REF#refs/tags/}"
-          else
-            tag="v25.12-112m-$(date +%Y%m%d-%H%M)"
-          fi
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "release tag: ${tag}"
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
+          retention-days: 14
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: failure() && inputs.mode == 'build'
         with:
-          tag_name: ${{ steps.rel.outputs.tag }}
-          name: ImmortalWrt 25.12 · NX30 Pro 112M · ${{ steps.rel.outputs.tag }}
-          files: artifacts/*
-          body: |
-            ## H3C Magic NX30 Pro 112M (MTK U-Boot layout)
-
-            | 项 | 值 |
-            | --- | --- |
-            | 源码 | `chasey-dev/immortalwrt-mt798x-rebase` @ `25.12`（kernel 6.12） |
-            | 配置 | 源码自带 `defconfig/mt7981-ax3000.config`，设备列表裁到本机型一个 |
-            | 分区 | 112M 大分区（`ubi` 0x580000 + 0x7000000） |
-            | WiFi | MTK 闭源 **mt_wifi**（`kmod-mt_wifi` + `mtwifi-cfg-ucode` + `luci-app-mtwifi-cfg`），不含 mt76 |
-            | 主题 | luci-theme-argon（模板自带） |
-            | 代理 | honk (eBPF core) + luci-app-honk |
-            | 构建 | Actions run `${{ github.run_id }}` |
-
-            ### 刷机
-
-            1. 网线接 LAN，进 u-boot failsafe（`http://192.168.1.1`），**先 Backup 整片 flash**
-            2. 确认 MTD layout = `immortalwrt-112m`（ubi = 112M）
-            3. 固件升级页上传 `*-sysupgrade.itb`；`*-recovery.itb` 可内存启动验证
-            4. 刷机前记录原机 MAC（112M 布局会覆盖 `pdt_data_1`）
-
-            > 本固件在 `bl-mt798x default`（NMBM）变体上实测可启动：该闪存 0 坏块、
-            > NMBM 映射恒等，内核虽无 NMBM 驱动也能正确读取。
+          name: nx30-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 5

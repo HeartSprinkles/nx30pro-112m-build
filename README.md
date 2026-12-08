@@ -14,58 +14,21 @@
 
 ---
 
-## 一、快速开始
+## 一、构建与交付
 
-1. 在 GitHub 新建一个仓库（Public 或 Private 都可以）。
-2. 把本目录下**所有文件**（包括隐藏目录 `.github/`）推上去：
+1. 在 Actions 选择 **NX30 Pro 112 MiB CI**，先运行默认 `check`。它解析固定版源码和 feeds、生成 `.config` 并核对必需包，不编译固件。
+2. 配置通过后，手动选 `build`。同一入口会再做配置校验，然后完整编译。只有两份镜像的 FIT 内容、112 MiB 分区边界、容量和软件包清单均通过，才上传 `nx30-112m-firmware`（保留 14 天）。
+3. 下载后执行 `sha256sum -c sha256sums`，确认实机布局与目标一致，并用新产物跑 `sysupgrade -T`。已有实机验证不能替代新版验证。
+4. CI 不创建或修改 tag、Release，也不刷机。确认版本和实机验证结果后，由维护者另行审批发布。
 
-   ```bash
-   cd nx30pro-112m-build
-   git init
-   git add -A
-   git commit -m "init: NX30 Pro 112M build"
-   git branch -M main
-   git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-   git push -u origin main
-   ```
+`build` 只缓存有大小上限的编译缓存，不存整棵构建目录。相同分支、相同模式的新请求取消旧任务；推代码和打 tag 不会触发完整构建。
 
-3. 打开仓库 → **Actions** 标签 → 左侧 `Build ImmortalWrt (NX30 Pro 112M)` → **Run workflow**。
-4. 约 1.5~3 小时后（实测 1 小时 32 分），在本次运行页面的 **Artifacts** 下载 `immortalwrt-h3c_magic-nx30-pro-112m`。
-   也可以打 tag 触发：`git tag v1.0 && git push origin v1.0`。
+## 二、维护入口
 
-> **每次构建成功都会自动发布 Release**（无需手动操作）：手动触发时 tag 为
-> `v25.12-112m-YYYYMMDD-HHMM`，打 tag 触发时直接用你的 tag。正文会带上源码、分区、
-> WiFi 方案和刷机要点，产物含 `sysupgrade.itb` / `recovery.itb` / `sha256sums` / `.manifest` 等。
-
-> 失败时下载 `build-log` 工件，里面是完整的编译输出。
-
----
-
-## 二、目录结构
-
-```
-.
-├── .github/workflows/build.yml          # 编译流水线
-├── .github/workflows/config-check.yml   # 只生成 .config 做校验，不编译（约 2 分钟）
-├── configs/nx30pro-112m.config          # 增量配置（只写模板里没有的项）
-├── device/h3c_magic-nx30-pro-112m.mk    # 设备定义，追加到 filogic.mk
-├── dts/mt7981b-h3c-magic-nx30-pro-112m.dts   # 112M 分区设备树
-├── scripts/apply-nx30pro-112m.sh        # 注入 DTS/设备定义，并检查上游 MAC 读取实现
-└── scripts/configure.sh                 # 模板 → 裁设备 → 叠加增量 → defconfig → 硬校验
-```
-
-流水线只做四件"必须做的事"，其余一概不动：
-
-1. **取模板**：`cp defconfig/mt7981-ax3000.config .config`
-2. **裁设备**：删掉模板里全部 92 个设备，只留 `h3c_magic-nx30-pro-112m`
-3. **注入 112M**：新 DTS、设备定义，并检查上游 MAC 读取路径
-4. **加入 Honk feed**：构建 Honk 核心和 LuCI 管理界面
-
-软件包 / 工具链 / `CONFIG_DEVEL` / 闭源 WiFi 开关全部沿用模板，不覆盖。
-
-> Honk 基于 eBPF，启动前请确认内核配置满足 Honk 的要求（尤其 BTF、BPF 与调度器支持）。如配置检查通过但核心运行检查未通过，不要直接启用服务。
-
----
+- `configs/sources.lock`：锁定 ImmortalWrt 派生源码、官方 feeds 和 Honk 的 Git SHA；升级时更新锁文件并重新跑 `check`。
+- `scripts/prepare.sh`：配置检查、完整构建共用的取源码与注入入口。Honk 从专用 feed 安装，地理数据走官方 packages feed，不混装整个第三方软件源。
+- `configs/required-packages.txt`：配置与最终包清单共用的门禁。无线管理页不可缺失。
+- `scripts/verify-images.py`：核验升级与恢复镜像的实际 FIT 载荷、设备树和容量。升级包按可用 UBI 擦除块计预算，为可写数据保留至少 64 个 LEB（按本机观察到的 UBI 开销计算）。不替代签名验证、无线和 Honk 运行测试。
 
 ## 三、分区布局（关键）
 
@@ -161,7 +124,7 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 
 - **主题**：`luci-theme-argon`（模板自带）。
 - **Honk**：菜单「服务 → Honk」，先完成初始化与系统检查，再配置节点和路由并启动。Honk 基于 eBPF；要求内核 6.12+、BTF 与相应 eBPF 配置。
-- **overlay 空间**：`df -h` 应能看到 ~110M 左右的可用空间。
+- **overlay 空间**：`df -h /overlay` 显示实际余量；112 MiB 是 UBI 分区总量，不是可写空间。
 
 ---
 
@@ -172,7 +135,7 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 | 加软件包 | `configs/nx30pro-112m.config` 里加 `CONFIG_PACKAGE_xxx=y` |
 | 改分区大小 | 同时改三处：DTS 的 `reg`、`device/*.mk` 的 `IMAGE_SIZE`、刷机时的 `mtdparts` |
 | 换/加主题 | 在 config 里加 `CONFIG_PACKAGE_luci-theme-xxx=y`（模板已带 argon，不再是 Glass） |
-| 换源码分支 | workflow 里的 `REPO_BRANCH`（注意其它分支不一定是 6.12 内核，DTS 目录结构可能不同） |
+| 换源码分支 | `configs/sources.lock` 中的源码 SHA（同时审阅 feeds）（注意其它分支不一定是 6.12 内核，DTS 目录结构可能不同） |
 
 ---
 
@@ -180,5 +143,5 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 
 - **只编译一个设备**（模板 92 个里裁到 1），没有开 `CONFIG_ALL`；想加包请写进 `configs/nx30pro-112m.config`。
 - 大分区布局**不能**用官方 OpenWrt 的 `sysupgrade` 从原厂固件直升，只能走 U-Boot Web UI。
-- 如果你把 `IMAGE_SIZE` 改小于实际 rootfs，编译最后一步会报 `Image too big`，按提示加大即可。
+- 如果你把 `IMAGE_SIZE` 改小于实际 rootfs，编译最后一步会报 `Image too big`，不要盲目增大分区上限；先减少镜像内容。
 - 本仓库不包含 U-Boot 的编译（用上游 bl-mt798x-dhcpd 的 Actions 即可），也不对你的设备安全负责——刷机前请备份。
