@@ -113,6 +113,7 @@ def main():
     policy = Path(__file__).resolve().parent.parent / 'configs/required-packages.txt'
     required = set(policy.read_text().split())
     require(not required - packages, f'missing packages: {sorted(required - packages)}')
+    require(not {'ttyd', 'luci-app-ttyd'} & packages, 'ttyd package was not removed')
     require(not {'kmod-mt7915e', 'mt7981-wo-firmware'} & packages, 'conflicting mt76 packages')
     files = [manifest, *config.iterdir()]
     for name in ('profiles.json', 'config.buildinfo'):

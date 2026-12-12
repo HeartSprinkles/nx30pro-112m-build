@@ -1,0 +1,74 @@
+--- a/crates/honk-ebpf/Cargo.toml
++++ b/crates/honk-ebpf/Cargo.toml
+@@ -17,6 +17,8 @@
+ default = []
+ log = ["aya-log-ebpf"]
+ routing-test = []
++# Smaller preallocated LRU maps for low-memory gateways; opt-in at build time.
++low-memory = []
+ 
+ [[bin]]
+ name = "honk-ebpf"
+
+--- a/crates/honk-ebpf/src/maps.rs
++++ b/crates/honk-ebpf/src/maps.rs
+@@ -23,6 +23,25 @@
+ /// routing extension; no legacy fact map is present in the static datapath.
+ pub const MAX_ROUTING_HANDOFF_NUM: usize = 65536;
+ 
++// These LRU maps preallocate kernel memory at BPF map creation.
++// Keep the normal capacities unchanged; low-memory is an explicit build profile.
++#[cfg(feature = "low-memory")]
++const CLIENT_REPLY_TRACK_CAPACITY: usize = 4096;
++#[cfg(not(feature = "low-memory"))]
++const CLIENT_REPLY_TRACK_CAPACITY: usize = 16384;
++#[cfg(feature = "low-memory")]
++const NEW_FLOW_RATE_CAPACITY: usize = 4096;
++#[cfg(not(feature = "low-memory"))]
++const NEW_FLOW_RATE_CAPACITY: usize = 16384;
++#[cfg(feature = "low-memory")]
++const FRAG_VERDICT_CAPACITY: usize = 1024;
++#[cfg(not(feature = "low-memory"))]
++const FRAG_VERDICT_CAPACITY: usize = 4096;
++#[cfg(feature = "low-memory")]
++const FLOW_EXPIRY_HINT_CAPACITY: usize = 1024;
++#[cfg(not(feature = "low-memory"))]
++const FLOW_EXPIRY_HINT_CAPACITY: usize = 4096;
++
+ #[repr(C)]
+ pub struct UdpDecisionScratch {
+     pub redirect_key: RedirectTuple,
+@@ -133,7 +152,7 @@
+ /// near capacity, and sooner with many CPUs, it can drop a quiet client before
+ /// the map is full. That only restores the previous behaviour for that client,
+ /// unlike the plain hashes above, so no userspace sweep owns it.
+-pub static CLIENT_REPLY_TRACK: LruHashMap<RedirectTuple, RedirectEntry, 16384> = LruHashMap::new();
++pub static CLIENT_REPLY_TRACK: LruHashMap<RedirectTuple, RedirectEntry, CLIENT_REPLY_TRACK_CAPACITY> = LruHashMap::new();
+ 
+ /// Fixed one-second window of a source's new-flow budget on one CPU.
+ #[repr(C)]
+@@ -147,13 +166,13 @@
+ /// limit is the CPU count times `NEW_FLOW_LIMIT_PER_CPU_SECOND`. Eviction only
+ /// forgets a source's recent count.
+ #[btf_map]
+-pub static NEW_FLOW_RATE: LruPerCpuHashMap<In6Addr, NewFlowWindow, 16384> = LruPerCpuHashMap::new();
++pub static NEW_FLOW_RATE: LruPerCpuHashMap<In6Addr, NewFlowWindow, NEW_FLOW_RATE_CAPACITY> = LruPerCpuHashMap::new();
+ 
+ /// Datagrams whose first fragment was redirected or dropped; later fragments
+ /// of the same datagram are dropped too. Forgetting an entry only lets later
+ /// fragments pass as they did before the record existed.
+ #[btf_map]
+-pub static FRAG_VERDICT: LruHashMap<FragmentKey, FragmentVerdict, 4096> = LruHashMap::new();
++pub static FRAG_VERDICT: LruHashMap<FragmentKey, FragmentVerdict, FRAG_VERDICT_CAPACITY> = LruHashMap::new();
+ 
+ #[btf_map]
+ /// Plain hash with BPF_F_NO_PREALLOC: swept by the userspace janitor (30 s
+@@ -260,7 +279,7 @@
+ /// Advisory hint suppression only. Each CPU retains the last hinted owner of
+ /// a tuple; LRU eviction may forget it, while the janitor remains lossless.
+ #[btf_map]
+-pub static FLOW_EXPIRY_HINT: LruPerCpuHashMap<TuplesKey, FlowExpiryHint, 4096> =
++pub static FLOW_EXPIRY_HINT: LruPerCpuHashMap<TuplesKey, FlowExpiryHint, FLOW_EXPIRY_HINT_CAPACITY> =
+     LruPerCpuHashMap::new();
+ 
+ #[btf_map]

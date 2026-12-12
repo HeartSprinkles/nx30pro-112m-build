@@ -1,0 +1,22 @@
+--- a/ci/build-core.sh
++++ b/ci/build-core.sh
+@@ -67,6 +67,10 @@
+ CORE_PATCH="$ROOT/ci/patches/honk-core-config-validate.patch"
+ git -C "$WORK_DIR/source" apply --check "$CORE_PATCH"
+ git -C "$WORK_DIR/source" apply "$CORE_PATCH"
++if [ -n "${HONK_EXTRA_CORE_PATCH:-}" ]; then
++	git -C "$WORK_DIR/source" apply --check "$HONK_EXTRA_CORE_PATCH"
++	git -C "$WORK_DIR/source" apply "$HONK_EXTRA_CORE_PATCH"
++fi
+ git -C "$WORK_DIR/source" diff --check
+ 
+ TOOLCHAIN=$(sed -n 's/^channel = "\([^"]*\)"/\1/p' "$WORK_DIR/source/rust-toolchain.toml")
+@@ -115,7 +119,7 @@
+ # The stable datapath has no architecture-specific kprobe register reads.
+ if [ "$CORE_LANE" = stable ]; then
+ 	cd "$WORK_DIR/source/crates/honk-ebpf"
+-	cargo +"$EBPF_NIGHTLY" build --locked --release -Zbuild-std=core --target bpfel-unknown-none
++	cargo +"$EBPF_NIGHTLY" build --locked --release -Zbuild-std=core --target bpfel-unknown-none --features low-memory
+ 	readelf -S target/bpfel-unknown-none/release/honk-ebpf | rg -q '\.BTF'
+ fi
+ 

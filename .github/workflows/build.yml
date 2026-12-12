@@ -59,6 +59,24 @@ jobs:
           path: verified-config/
           if-no-files-found: error
           retention-days: 7
+      - name: Install Honk core Rust toolchain
+        if: inputs.mode == 'build'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Honk core Zig toolchain
+        if: inputs.mode == 'build'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
+        with:
+          version: 0.14.1
+
+      - name: Install Honk core host tools
+        if: inputs.mode == 'build'
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ripgrep zstd
+
+      - name: Build patched Honk core and stage local feed
+        if: inputs.mode == 'build'
+        run: bash scripts/build-honk-core.sh
+
       - name: Restore bounded compiler cache
         if: inputs.mode == 'build'
         uses: actions/cache@v4
@@ -76,6 +94,7 @@ jobs:
       - name: Verify and collect images
         if: inputs.mode == 'build'
         run: python3 scripts/verify-images.py openwrt/bin/targets/mediatek/filogic artifacts verified-config
+
       - uses: actions/upload-artifact@v4
         if: inputs.mode == 'build'
         with:

@@ -1,0 +1,22 @@
+--- a/honk/files/honk.init
++++ b/honk/files/honk.init
+@@ -90,7 +90,9 @@
+ 	procd_set_param env $ready_env
+ 	procd_set_param stdout 1
+ 	procd_set_param stderr 1
+-	procd_set_param respawn 3600 5 5
++	# Limit crash-loop amplification on low-memory devices: preflight reclaims
++	# stale dae0/daens resources before the next attempt.
++	procd_set_param respawn 3600 1 5
+ 	procd_set_param term_timeout 20
+ 	procd_close_instance
+ }
+@@ -104,6 +106,8 @@
+ 		sleep 1
+ 		i=$((i + 1))
+ 	done
++	# A normal stop must also reclaim resources left by an earlier failed start.
++	. /usr/share/honk/lifecycle.sh 2>/dev/null && honk_lifecycle_reclaim_resources >/dev/null 2>&1 || :
+ }
+ 
+ # procd 默认的 stop→start 太快，start 的 preflight 会把还没清掉的 dae0 当残留
