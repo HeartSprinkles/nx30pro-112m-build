@@ -14,6 +14,9 @@ TOP="${1:-openwrt}"
 DEV="${DEVICE:-h3c_magic-nx30-pro-64m}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# Keep an absolute path for the post-defconfig checks below; after `cd "$TOP"`
+# a relative TOP would otherwise be resolved twice (openwrt/openwrt/...).
+TOP="$(cd "$TOP" && pwd)"
 cd "$TOP"
 
 if [ ! -f defconfig/mt7981-ax3000.config ]; then
