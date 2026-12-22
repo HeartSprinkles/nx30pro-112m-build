@@ -1,186 +1,102 @@
-# H3C Magic NX30 Pro · 112M 大分区 ImmortalWrt 固件（GitHub Actions 自动编译）
+# H3C Magic NX30 Pro · 上游 64M 分区 ImmortalWrt 固件
 
-用 GitHub Actions 云端编译 **H3C 新华三 NX30 Pro** 的 ImmortalWrt 固件：
+用 GitHub Actions 手动编译 **H3C 新华三 NX30 Pro** 的 ImmortalWrt 固件，并把分区布局恢复为上游的 **64M UBI + 四个独立只读分区**。
 
-| 项目 | 内容 |
+> 本 README 描述隔离分支 `revert-64m-layout`。`main` / `switch-to-honk` 上的旧 112M 布局未被改写；本工作流只构建并上传 artifact，**不创建 Release、不打 tag、不自动发布**。
+
+## ⚠️ 刷机前必读
+
+1. **绝不能把本 64M 镜像用 `sysupgrade` 刷到当前仍在运行 112M 布局的系统。**
+   - `sysupgrade` 只替换 UBI 里的 `fit` 卷，不会重写 U-Boot 的 MTD 布局，也不会重建 UBI。
+   - 新 FIT 里的 DTS 把 `ubi` 声明为 64M，而现有 UBI 是在 112M 分区上创建的（896 个 LEB）；重启后内核按 64M 挂载时 UBI attach 失败，无法读取 `fit` / 根文件系统，设备会软砖。
+   - 正确路径只有：**U-Boot failsafe Web UI → 备份 → 把 U-Boot 布局切到 `default`（64M）→ 擦除 UBI → 写 64M 镜像**。完整步骤见 [64M 回退刷机手册](docs/64m-revert-flash-manual.md)。
+2. **恢复分区表不等于恢复数据。** 之前的 112M UBI 已覆盖原 `pdt_data` / `pdt_data_1` / `exp` / `plugin` 区域；`pdt_data_1` 里的原厂 `ethaddr` 取不回来。`02_network` 仍会从 `pdt_data_1` 读 MAC，读不到时 `eth0` / `eth1` 仍是随机 MAC。需要稳定 MAC 请在系统起来后手工设置并保存配置。
+3. 本仓库和 Actions **不接触设备**。刷机由用户在现场完成；需要网线接 LAN，并会中断当前 2.4GHz STA 唯一上行。全程不要断电，不要改 `mtd0`–`mtd3`（BL2 / u-boot-env / Factory / FIP）。
+
+## 构建
+
+| 项目 | 值 |
 | --- | --- |
-| 源码 | [chasey-dev/immortalwrt-mt798x-rebase](https://github.com/chasey-dev/immortalwrt-mt798x-rebase) 分支 `25.12`（内核 6.12） |
-| 配置 | 源码自带的 **`defconfig/mt7981-ax3000.config`** 为基准，只把设备列表裁到我们这一个 |
-| 分区 | **112M 大分区**布局（`ubi` 从 64M 扩到 112M，吃掉 `pdt_data`/`pdt_data_1`/`exp`/`plugin`） |
-| WiFi | MTK 闭源 **`mt_wifi`**（mtk-openwrt-feeds），不是开源 mt76 |
-| 主题 | `luci-theme-argon`（源码模板自带，已默认启用） |
-| 代理 | [nikkinikki-org/OpenWrt-nikki](https://github.com/nikkinikki-org/OpenWrt-nikki)（mihomo 透明代理，含 `mihomo-meta` 内核） |
-| 刷写 | 通过 [Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) 的 U-Boot Web UI 刷入 |
+| 源码 | `chasey-dev/immortalwrt-mt798x-rebase` 分支 `25.12`，固定提交 `974dbf44040bc1cfab57611729da0f231f8e68ae` |
+| 基准配置 | 源码 `defconfig/mt7981-ax3000.config`，只保留一个目标设备 |
+| 设备 profile | `h3c_magic-nx30-pro-64m`（独立 profile，避免与上游设备重名） |
+| 分区 | `ubi` 64M（`0x4000000`）+ `pdt_data` / `pdt_data_1` / `exp` / `plugin` 四个只读分区 |
+| rootfs | `CONFIG_TARGET_ROOTFS_PARTSIZE=48`（MiB）；FIT 上限按 48MiB 与 512 LEB 预算取小，实际以 `check-size` 与校验脚本为准 |
+| WiFi | MTK 闭源 `mt_wifi`（mtk-openwrt-feeds），不是开源 mt76 |
+| 主题 / 代理 | `luci-theme-argon`、Nikki（`mihomo-meta`） |
+| 触发 | 仅 `workflow_dispatch`；`mode=check` 或 `mode=build` |
 
----
+GitHub Actions 页面选择本分支，运行 **NX30 Pro 64M upstream layout (check/build, no publish)**：
 
-## 一、快速开始
+- `mode=check`（默认）：只装配置依赖，注入设备、生成 `.config`、运行静态布局校验，上传 `nx30pro-64m-config`（含 `config-report.txt`、`firmware.config`、`source.commit`）。不编译。
+- `mode=build`：完整编译，跑 `scripts/verify-images.py images ...`，上传 `nx30pro-64m-firmware`（含 `*-sysupgrade.itb`、`*-initramfs-recovery.itb`、manifest、profiles、构建信息与 `sha256sums`）；失败时上传 `nx30pro-64m-build-log`。artifact 保留 30 天，不发布 Release。
 
-1. 在 GitHub 新建一个仓库（Public 或 Private 都可以）。
-2. 把本目录下**所有文件**（包括隐藏目录 `.github/`）推上去：
+命令行等价操作：
 
-   ```bash
-   cd nx30pro-112m-build
-   git init
-   git add -A
-   git commit -m "init: NX30 Pro 112M build"
-   git branch -M main
-   git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-   git push -u origin main
-   ```
+```bash
+gh workflow run build.yml --repo HeartSprinkles/nx30pro-112m-build --ref revert-64m-layout -f mode=check
+gh run list --repo HeartSprinkles/nx30pro-112m-build --branch revert-64m-layout --limit 5
+gh workflow run build.yml --repo HeartSprinkles/nx30pro-112m-build --ref revert-64m-layout -f mode=build
+```
 
-3. 打开仓库 → **Actions** 标签 → 左侧 `Build ImmortalWrt (NX30 Pro 112M)` → **Run workflow**。
-4. 约 1.5~3 小时后（实测 1 小时 32 分；`mihomo-meta` 要从源码编译），在本次运行页面的 **Artifacts** 下载 `immortalwrt-h3c_magic-nx30-pro-112m`。
-   也可以打 tag 触发：`git tag v1.0 && git push origin v1.0`。
+静态校验（在已执行 `apply` + `configure` 的 OpenWrt 源码目录旁）：
 
-> **每次构建成功都会自动发布 Release**（无需手动操作）：手动触发时 tag 为
-> `v25.12-112m-YYYYMMDD-HHMM`，打 tag 触发时直接用你的 tag。正文会带上源码、分区、
-> WiFi 方案和刷机要点，产物含 `sysupgrade.itb` / `recovery.itb` / `sha256sums` / `.manifest` 等。
+```bash
+python3 scripts/verify-images.py config openwrt
+python3 scripts/verify-images.py images openwrt/bin/targets/mediatek/filogic artifacts verified-config
+```
 
-> 失败时下载 `build-log` 工件，里面是完整的编译输出。
-
----
-
-## 二、目录结构
+## 目录结构
 
 ```
 .
-├── .github/workflows/build.yml          # 编译流水线
-├── .github/workflows/config-check.yml   # 只生成 .config 做校验，不编译（约 2 分钟）
-├── configs/nx30pro-112m.config          # 增量配置（只写模板里没有的项）
-├── device/h3c_magic-nx30-pro-112m.mk    # 设备定义，追加到 filogic.mk
-├── dts/mt7981b-h3c-magic-nx30-pro-112m.dts   # 112M 分区设备树
-├── scripts/apply-nx30pro-112m.sh        # 注入 DTS/设备定义，含 MAC 降级补丁
-└── scripts/configure.sh                 # 模板 → 裁设备 → 叠加增量 → defconfig → 硬校验
+├── .github/workflows/build.yml                 # 手动 check/build；仅 artifact，无发布
+├── configs/nx30pro-64m.config                  # 增量配置（PARTSIZE=48 等）
+├── device/h3c_magic-nx30-pro-64m.mk            # 设备定义，构建前追加到 filogic.mk
+├── dts/mt7981b-h3c-magic-nx30-pro-64m.dts      # 64M + 四分区设备树
+├── docs/64m-revert-flash-manual.md             # 现场刷机 / 回退手册（中文）
+├── scripts/apply-nx30pro-64m.sh                # 注入 DTS/设备定义，只校验 02_network 的 pdt_data_1 读取
+├── scripts/configure.sh                        # 模板 → 裁设备 → 叠加增量 → defconfig → 硬校验
+└── scripts/verify-images.py                    # 源码布局 / FIT / manifest / 文件名 / 容量校验
 ```
 
-流水线只做四件"必须做的事"，其余一概不动：
+`compatible` 保持 `h3c,magic-nx30-pro` 不变，`model` 与上游同为 `H3C Magic NX30 Pro`；`-64m` 只出现在内部设备 profile、DTS 文件名和产物名中，便于与旧 112M 产物区分。`02_network` 的上游读取逻辑不改，也不添加未经实机验证的 MAC 回退。
 
-1. **取模板**：`cp defconfig/mt7981-ax3000.config .config`
-2. **裁设备**：删掉模板里全部 92 个设备，只留 `h3c_magic-nx30-pro-112m`
-3. **注入 112M**：新 DTS、设备定义、`02_network` 的 MAC 降级
-4. **加一个 feed**：nikki
+## 分区布局（上游 974dbf4）
 
-软件包 / 工具链 / `CONFIG_DEVEL` / 闭源 WiFi 开关全部沿用模板，不覆盖。
+| 偏移 | 大小 | 名称 | 说明 |
+| --- | --- | --- | --- |
+| `0x0000000` | 1 MiB | BL2 | 引导链；不动 |
+| `0x0100000` | 512 KiB | u-boot-env | U-Boot 环境；不动 |
+| `0x0180000` | 2 MiB | Factory | 出厂 / 无线校准；只读 |
+| `0x0380000` | 2 MiB | FIP | U-Boot 本体；不动 |
+| `0x0580000` | 64 MiB | ubi | FIT（内核 + DTB + rootfs）与 `rootfs_data` |
+| `0x4580000` | 6 MiB | pdt_data | 只读 |
+| `0x4b80000` | 6 MiB | pdt_data_1 | 只读；原 MAC 所在区，当前已被旧 UBI 覆盖 |
+| `0x5180000` | 1 MiB | exp | 只读 |
+| `0x5280000` | 37.5 MiB | plugin | 只读 |
 
-> 想先验证配置、不花 2 小时编译，就跑 `Config Check (no build)` 工作流，
-> 2 分钟生成 `.config` 并做硬校验（设备唯一性、nikki、mt_wifi 等）。
+DTS 的 `ubi` 长度 `0x4000000` 必须与 U-Boot `mtdparts` 中 `ubi` 的 64M 完全一致；`scripts/verify-images.py` 会检查九段偏移连续、总长 128M、只读属性、`IMAGE_SIZE=65536k` 与 `.config` 的 `PARTSIZE=48`。
 
----
+## 刷机步骤（摘要）
 
-## 三、分区布局（关键）
+**完整可照做版本、每一步的预期结果和失败回退见 [docs/64m-revert-flash-manual.md](docs/64m-revert-flash-manual.md)。**
 
-```
-偏移        大小      名称
-0x0000000   1M        BL2            (U-Boot 引导链，不动)
-0x0100000   0.5M      u-boot-env     (U-Boot 环境变量)
-0x0180000   2M        Factory        (无线校准数据，不动)
-0x0380000   2M        FIP            (U-Boot 本体)
-0x0580000   112M      ubi            ← 原厂 64M，这里扩到 112M
-```
-
-原厂的 `pdt_data` / `pdt_data_1` / `exp` / `plugin` 四个分区被合并进 `ubi`，这就是多出来的 48M 空间（主要给 overlay / Docker / nikki 规则等）。
-
-⚠️ **两个副作用，必须知道：**
-
-1. **原机 MAC 会丢**。原厂固件把以太网 MAC 以文本形式存在 `pdt_data_1` 分区里，大分区布局不再有这个分区。
-   构建脚本给 `board.d/02_network` 打了降级补丁（`pdt_data_1` → `Factory` → U-Boot 环境变量），
-   但**刷机前请先记下原 MAC**，刷完后在 LuCI「网络 → 接口 → 设备」里核对，必要时手动填：
-   ```sh
-   # 在原厂/旧固件上执行
-   mtd_get_mac_ascii pdt_data_1 ethaddr
+1. 备份当前系统配置（只读）与现场 Web UI 整片 flash。
+2. 网线接 LAN，按住 reset 上电进入 U-Boot failsafe，打开 `http://192.168.1.1`。
+3. 先在 Web UI **Backup** 下载整片 flash；再在 **Environment** 把 `mtd_layout` 与 `mtd_layout_label` 设为 `default`（并把 `mtdparts` 设为下面这行），保存环境。
    ```
-2. **原厂插件与出厂信息不可恢复**（除非你有整片 flash 备份）。刷机第一步永远是备份。
+   nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),65536k(ubi),6144k(pdt_data),6144k(pdt_data_1),1024k(exp),38400k(plugin)
+   ```
+4. **按住 reset 重启，再次进入 failsafe**；确认首页 MTD layout 显示 `default`，`ubi` 为 64M，`mtdparts` 已是上行的九分区。若仍显示 112M，停止，不要继续。
+5. **Load initramfs** 选 64M 的 `*-initramfs-recovery.itb` 做内存试跑（不写 flash）；能进系统、能看到 64M 分区后再继续。
+6. **Flash → Erase** 只擦 `ubi`（先核对偏移 `0x580000`、长度 64M），再 **Firmware update** 上传 64M 的 `*-sysupgrade.itb`。不要动 BL2/u-boot-env/Factory/FIP。
+7. 等待自动重启，打开 `http://192.168.1.1`，按手册做开机验收。失败时按手册用 U-Boot failsafe 切回 `immortalwrt-112m` 并写回 112M 回退镜像。
 
-> DTS 里的 `compatible` 故意保持 `h3c,magic-nx30-pro` 不变，只改 `model`。
-> 因为 `board.d/02_network` 是按 `board_name` 匹配来分配 LAN/WAN 口的，改了会导致没网。
+## 已知限制
 
----
-
-## 四、刷机步骤
-
-### 4.0 前置条件
-
-固件走的是 **OpenWrt U-Boot 布局**（`KERNEL_IN_UBI=1`，内核+rootfs 打包成 FIT 放进 UBI 卷 `fit`，
-内核用 `root=/dev/fit0` 挂根），所以 U-Boot 必须能**从 UBI 的 `fit` 卷启动 FIT**。
-
-实测这台机器的情况（`/sysinfo`、`/env/list` 读出来的）：
-
-```
-U-Boot 2025.07.1-Mediatek  384fdd8  build_variant=default   ← NMBM 开启
-mtdids   = nmbm0=nmbm0
-mtdparts = nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
-nmbm0 bad     → 空（0 坏块）
-nmbm0 mapping → 空（逻辑块 == 物理块）
-```
-
-结论：**`default` 变体也能用，不需要换成 `ubootmod`**。原因有两条：
-
-1. 这个 u-boot 虽然叫 default，但已经支持从 UBI 卷 `fit` 启动 FIT（刷入时日志里是
-   `Updating volume 'fit' ... OK`），并且内置了 `immortalwrt-112m` 布局；
-2. 我们的内核**没有 NMBM 驱动**，但该闪存 0 坏块、NMBM 映射恒等，所以内核按裸 NAND 读到的
-   数据与 u-boot 通过 `nmbm0` 写入的完全一致——已实机验证可正常启动。
-
-> 唯一需要留意的长期风险：如果这块闪存将来出现坏块，u-boot 的 NMBM 会把坏块重映射到别处，
-> 而内核按裸地址读就会错位。真遇到这种情况，再换 `ubootmod` 变体（关 NMBM）即可，
-> 那一步要动 BL2、有变砖风险，需备好 TTL + [mtk_uartboot](https://github.com/981213/mtk_uartboot)。
-
-### 4.1 备份（务必）
-
-网线接 LAN 口，按住 reset 上电进入 failsafe Web UI（`http://192.168.1.1` 或 `http://failsafe.lan`），
-用 **Backup** 功能下载整片 flash 备份，另存好。
-
-### 4.2 确认 ubi 分区是 112M
-
-在 Web UI 首页确认 `MTD layout` 显示为 `immortalwrt-112m`，`ubi` 分区为 **112M / 114688k**。
-本机出厂即是这个值，一般无需改动：
-
-```
-mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
-```
-
-如果显示的是原厂 64M 布局，在 **环境变量 / Environment** 页面改成上面这行（`nmbm0` 前缀要与
-`mtdids` 一致，不要写成 `spi-nand0`），保存并重启后再确认。
-
-> 必须写死 `112M`（或 `114688k`），不要用 `-(ubi)`。`-` 表示“到 flash 末尾”（约 122.5M），
-> 与内核 DTS 里的 112M 不一致，会导致 UBI 挂载失败。
-
-### 4.3 刷入固件
-
-1. Web UI → **Flash editor** → 选中 `ubi` → **Erase**（NAND 设备必须擦除，否则旧的 UBI 元数据会干扰）。
-2. Web UI → **固件升级 / Firmware upgrade** → 上传 `*-sysupgrade.itb`。
-3. 等待写入完成，设备自动重启（首次启动要格式化 overlay，约 1~2 分钟）。
-4. 浏览器打开 `http://192.168.1.1`，无密码直接登录。
-
-### 4.4 救砖 / 验证
-
-- `*-recovery.itb` 是 initramfs 镜像，可以在 Web UI 的 **Initramfs** 里直接内存启动，用来验证固件是否正常，不写 flash。
-- 真砖了：TTL 接串口 → `mtk_uartboot` 推一个 RAM 版 BL2 → 进 Web UI 重刷 BL2/FIP。
-
----
-
-## 五、开机后
-
-- **主题**：`luci-theme-argon`（模板自带）。
-- **nikki**：菜单「服务 → Nikki」，导入订阅后开启即可；内核是 `mihomo`（本固件里由 `mihomo-meta` 提供）。
-- **overlay 空间**：`df -h` 应能看到 ~110M 左右的可用空间。
-
----
-
-## 六、自定义
-
-| 想改什么 | 改哪里 |
-| --- | --- |
-| 加软件包 | `configs/nx30pro-112m.config` 里加 `CONFIG_PACKAGE_xxx=y` |
-| 改分区大小 | 同时改三处：DTS 的 `reg`、`device/*.mk` 的 `IMAGE_SIZE`、刷机时的 `mtdparts` |
-| 换/加主题 | 在 config 里加 `CONFIG_PACKAGE_luci-theme-xxx=y`（模板已带 argon，不再是 Glass） |
-| 换源码分支 | workflow 里的 `REPO_BRANCH`（注意其它分支不一定是 6.12 内核，DTS 目录结构可能不同） |
-
----
-
-## 七、已知限制
-
-- **只编译一个设备**（模板 92 个里裁到 1），没有开 `CONFIG_ALL`；想加包请写进 `configs/nx30pro-112m.config`。
-- 大分区布局**不能**用官方 OpenWrt 的 `sysupgrade` 从原厂固件直升，只能走 U-Boot Web UI。
-- 如果你把 `IMAGE_SIZE` 改小于实际 rootfs，编译最后一步会报 `Image too big`，按提示加大即可。
-- 本仓库不包含 U-Boot 的编译（用上游 bl-mt798x-dhcpd 的 Actions 即可），也不对你的设备安全负责——刷机前请备份。
+- 本固件**不能**从当前 112M 系统在线升级（见开头警告）；需要 U-Boot failsafe + 64M 布局。
+- `pdt_data_1` 的原 MAC 无法由本次改动恢复。刷回 64M 后分区存在，但内容是残留 UBI 数据、不含原厂 `ethaddr=` 文本，`mtd_get_mac_ascii` 静默返回空（当前 112M 系统下则是 `partition pdt_data_1 not found!`）；`eth0`/`eth1` 仍可能是随机 MAC，需要手工设置稳定 MAC。
+- 64M UBI 空间比旧布局少 48M；`PARTSIZE=48` 是初值，构建时若 `check-size` 超出预算会失败，此时应按日志缩小配置/软件包，不能绕过 `verify-images.py`。
+- `apply` 只校验 `02_network` 仍恰好包含一次 `wan_mac=$(mtd_get_mac_ascii pdt_data_1 ethaddr)`，不修改它，也不修改 CPU 数。
+- 不构建或刷写 BL2 / FIP / U-Boot；U-Boot 改动与 TTL 救砖不在本仓库范围。

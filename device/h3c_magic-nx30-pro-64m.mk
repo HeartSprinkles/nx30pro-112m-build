@@ -1,18 +1,17 @@
 #-------------------------------------------------------------
-# H3C Magic NX30 Pro 112M (MTK U-Boot layout)
+# H3C Magic NX30 Pro - upstream 64M UBI + four raw partitions
 # Appended to target/linux/mediatek/image/filogic.mk at build time
 #
-# 克隆自 Device/h3c_magic-nx30-pro，仅改动 DEVICE_DTS / IMAGE_SIZE /
-# DEVICE_MODEL / DEVICE_VARIANT 以及 DTS 文件本身。
-#
-# IMAGE_SIZE == ubi 分区大小（0x7000000 = 112M = 114688k），
-# 与原厂定义（0x4000000 = 64M = 65536k）保持同一约定。
+# Separate build profile so it does not collide with the upstream
+# Device/h3c_magic-nx30-pro definition.  Values mirror that device:
+# IMAGE_SIZE == ubi size (0x4000000 = 64M = 65536k).
+# The -64m suffix is intentional: it identifies this reverted layout.
 #-------------------------------------------------------------
-define Device/h3c_magic-nx30-pro-112m
+define Device/h3c_magic-nx30-pro-64m
   DEVICE_VENDOR := H3C
-  DEVICE_MODEL := Magic NX30 Pro 112M
-  DEVICE_VARIANT := (MTK U-Boot layout)
-  DEVICE_DTS := mt7981b-h3c-magic-nx30-pro-112m
+  DEVICE_MODEL := Magic NX30 Pro
+  DEVICE_VARIANT := (64M upstream layout)
+  DEVICE_DTS := mt7981b-h3c-magic-nx30-pro-64m
   DEVICE_DTS_DIR := ../dts
   SUPPORTED_DEVICES := h3c,magic-nx30-pro
   UBINIZE_OPTS := -E 5
@@ -20,7 +19,7 @@ define Device/h3c_magic-nx30-pro-112m
   PAGESIZE := 2048
   KERNEL_IN_UBI := 1
   UBOOTENV_IN_UBI := 1
-  IMAGE_SIZE := 114688k
+  IMAGE_SIZE := 65536k
   IMAGES := sysupgrade.itb
   KERNEL_INITRAMFS_SUFFIX := -recovery.itb
   KERNEL := kernel-bin | gzip
@@ -40,4 +39,4 @@ define Device/h3c_magic-nx30-pro-112m
   #    mt76 与 mt_wifi 会抢同一个 WiFi 硬件，导致两边都起不来。
   DEVICE_PACKAGES :=
 endef
-TARGET_DEVICES += h3c_magic-nx30-pro-112m
+TARGET_DEVICES += h3c_magic-nx30-pro-64m

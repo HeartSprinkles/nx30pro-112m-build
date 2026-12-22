@@ -1,9 +1,9 @@
 #!/bin/bash
 #
-# 用源码自带的 defconfig/mt7981-ax3000.config 生成 .config
+# 用源码自带的 defconfig/mt7981-ax3000.config 生成 64M 布局的 .config
 #   1) 以模板为基准（保留它的全部软件包 / 工具链 / DEVEL 等设置）
 #   2) 只把设备列表裁到我们这一个
-#   3) 叠加 configs/nx30pro-112m.config（主题、nikki 等增量）
+#   3) 叠加 configs/nx30pro-64m.config（主题、nikki 等增量）
 #   4) make defconfig 并输出校验信息
 #
 # 用法: bash scripts/configure.sh <openwrt 源码目录>
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 TOP="${1:-openwrt}"
-DEV="${DEVICE:-h3c_magic-nx30-pro-112m}"
+DEV="${DEVICE:-h3c_magic-nx30-pro-64m}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 cd "$TOP"
@@ -32,7 +32,7 @@ echo "    移除设备条目 ${before} 条"
 echo "CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_${DEV}=y" >> .config
 
 echo "==> [3/4] 叠加增量配置"
-cat "$SRC/configs/nx30pro-112m.config" >> .config
+cat "$SRC/configs/nx30pro-64m.config" >> .config
 
 echo "==> [4/4] make defconfig"
 make defconfig
@@ -96,6 +96,26 @@ if grep -qE '^CONFIG_PACKAGE_kmod-mt7915e=y|^CONFIG_MODULE_DEFAULT_kmod-mt7915e=
 else
 	echo "WiFi 驱动: kmod-mt_wifi（闭源，无 mt76 冲突）"
 fi
+
+# 64M 上游布局：防止误用 112M 的设备树或 PARTSIZE=104。
+DTS="$TOP/target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro-64m.dts"
+for expected in \
+	'label = "ubi";' \
+	'reg = <0x0580000 0x4000000>;' \
+	'label = "pdt_data";' \
+	'reg = <0x4580000 0x0600000>;' \
+	'label = "pdt_data_1";' \
+	'reg = <0x4b80000 0x0600000>;' \
+	'label = "exp";' \
+	'reg = <0x5180000 0x0100000>;' \
+	'label = "plugin";' \
+	'reg = <0x5280000 0x2580000>;'; do
+	grep -qF "$expected" "$DTS" || { echo "::error::64M DTS 缺少: $expected"; rc=1; }
+done
+grep -qE '^CONFIG_TARGET_ROOTFS_PARTSIZE=48$' .config \
+	|| { echo "::error::CONFIG_TARGET_ROOTFS_PARTSIZE 不是 48（64M 布局配置错误）"; rc=1; }
+grep -qE '^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_h3c_magic-nx30-pro-64m=y$' .config \
+	|| { echo "::error::64M 设备未选中"; rc=1; }
 
 if [ "$rc" != "0" ]; then
 	echo

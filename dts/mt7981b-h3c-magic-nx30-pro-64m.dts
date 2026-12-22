@@ -1,38 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-or-later OR MIT
 /*
- * H3C Magic NX30 Pro - 112M large partition layout
+ * H3C Magic NX30 Pro - upstream 64M UBI + four raw partitions
  *
  * Based on target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro.dts
  * (ImmortalWrt 25.12 / kernel 6.12, OpenWrt U-Boot layout)
  *
- * Partition layout change vs. stock:
- *   stock (128M NAND):
- *     BL2        0x0000000 0x100000
- *     u-boot-env 0x0100000 0x080000
- *     Factory    0x0180000 0x200000
- *     FIP        0x0380000 0x200000
- *     ubi        0x0580000 0x4000000  (64M)
- *     pdt_data   0x4580000 0x600000
- *     pdt_data_1 0x4b80000 0x600000
- *     exp        0x5180000 0x100000
- *     plugin     0x5280000 0x2580000
- *
- *   112M layout (this file):
- *     BL2        0x0000000 0x100000
- *     u-boot-env 0x0100000 0x080000
- *     Factory    0x0180000 0x200000
- *     FIP        0x0380000 0x200000
- *     ubi        0x0580000 0x7000000  (112M)
+ * Partition layout (128M NAND), matching upstream 974dbf4:
+ *   BL2        0x0000000 0x100000
+ *   u-boot-env 0x0100000 0x080000
+ *   Factory    0x0180000 0x200000
+ *   FIP        0x0380000 0x200000
+ *   ubi        0x0580000 0x4000000  (64M)
+ *   pdt_data   0x4580000 0x600000
+ *   pdt_data_1 0x4b80000 0x600000
+ *   exp        0x5180000 0x100000
+ *   plugin     0x5280000 0x2580000
  *
  * NOTE:
- *  - "pdt_data / pdt_data_1 / exp / plugin" are merged into ubi, that is the
- *    whole point of this layout (much more space for rootfs_data / overlay).
- *  - The stock layout stores the ethernet MAC as an ASCII file "ethaddr" in
- *    the pdt_data_1 partition. That partition no longer exists here, so
- *    board.d/02_network is patched at build time to fall back to Factory /
- *    u-boot environment. Record the original MAC before flashing!
- *  - U-Boot and the kernel must agree on the "ubi" partition size, otherwise
- *    UBI attach fails. See README for the flashing procedure.
+ *  - This reverts the previous 112M layout, where ubi was enlarged to
+ *    0x7000000 and pdt_data / pdt_data_1 / exp / plugin were removed.
+ *  - board.d/02_network reads the ethernet MAC from pdt_data_1 ("ethaddr").
+ *    The previous 112M UBI overwrote that raw area on this device; restoring
+ *    the partition table alone does not recover the original MAC.
+ *  - U-Boot and the kernel must agree on the ubi size, otherwise UBI attach fails.
  */
 
 /dts-v1/;
@@ -50,7 +40,7 @@
 	 * board.d/02_network and other userspace helpers match on board_name.
 	 * Only "model" is changed so the two images can be told apart.
 	 */
-	model = "H3C Magic NX30 Pro 112M (MTK U-Boot layout)";
+	model = "H3C Magic NX30 Pro";
 	compatible = "h3c,magic-nx30-pro", "mediatek,mt7981";
 
 	aliases {
@@ -181,10 +171,9 @@
 				read-only;
 			};
 
-			/* 112M: pdt_data / pdt_data_1 / exp / plugin merged into ubi */
 			partition@580000 {
 				label = "ubi";
-				reg = <0x0580000 0x7000000>;
+				reg = <0x0580000 0x4000000>;
 				compatible = "linux,ubi";
 
 				volumes {
@@ -192,6 +181,30 @@
 						volname = "fit";
 					};
 				};
+			};
+
+			partition@4580000 {
+				label = "pdt_data";
+				reg = <0x4580000 0x0600000>;
+				read-only;
+			};
+
+			partition@4b80000 {
+				label = "pdt_data_1";
+				reg = <0x4b80000 0x0600000>;
+				read-only;
+			};
+
+			partition@5180000 {
+				label = "exp";
+				reg = <0x5180000 0x0100000>;
+				read-only;
+			};
+
+			partition@5280000 {
+				label = "plugin";
+				reg = <0x5280000 0x2580000>;
+				read-only;
 			};
 		};
 	};
