@@ -55,7 +55,15 @@ mtd4 07000000 00020000 "ubi"
 - `*-h3c_magic-nx30-pro-64m-squashfs-sysupgrade.itb`（最终写入）
 - `sha256sums`（与两镜像放在同一目录）
 
-另需保留 **112M 回退镜像**（旧的 `main` 构建，产物名含 `h3c_magic-nx30-pro-112m`；优先用此前成功运行 `50663487047` 的 artifact，若已过期则从 `main` 重新触发旧工作流 build）。阶段 1 回报会给出 64M 两镜像与 112M 回退镜像的实际路径、大小和 SHA256。
+另需保留 **112M 回退镜像**（旧的 `main` 构建，产物名含 `h3c_magic-nx30-pro-112m`）。已下载到 `/home/shaky/nx30-revert-64m/artifacts/112m/`（来自 run 50663487047，head `2d733459f0386ff4dc385f5a00cc6cf585a23bbd`，artifact `nx30-112m-firmware`，已解压 14 个文件）：
+- `immortalwrt-mediatek-filogic-h3c_magic-nx30-pro-112m-squashfs-sysupgrade.itb`：36,663,581 B，SHA256 `47ac1c34f8e6490525260de8a33766a513b3d9bdc2794dfceb37ac917dbbf999`
+- `immortalwrt-mediatek-filogic-h3c_magic-nx30-pro-112m-initramfs-recovery.itb`：31,326,208 B，SHA256 `12b7205804d527adc12047c44468fb9f761b5506fa417972b70794df66b38102`
+
+64M 两镜像（`nx30pro-64m-firmware` artifact，构建提交 `b053b928bd588edfd73a38c11c2902f41f6d12b8`）：
+- `immortalwrt-mediatek-filogic-h3c_magic-nx30-pro-64m-initramfs-recovery.itb`：33,816,576 B，SHA256 `2ad7335a737b7104a55344d9030b840f4120308823898988fb345e97b971d9e2`
+- `immortalwrt-mediatek-filogic-h3c_magic-nx30-pro-64m-squashfs-sysupgrade.itb`：39,960,860 B，SHA256 `878d630dcfdd33f75fc53a14f3a8bbd650027d6cf7a1b9915ecbe09979a2ba4d`
+
+已对该 artifact 解压并运行 `sha256sum -c sha256sums`，10 项全部 OK（无 FAILED）。
 
 下载后核对（应无 FAILED）：
 
@@ -91,7 +99,7 @@ sha256sum -c sha256sums
 
 另外在 **Firmware update** 首页截图/抄下当前 `MTD layout` 与 `mtdparts`（应为 `immortalwrt-112m` 和 `112M(ubi)`），在 **Environment** 页面截图保存当前变量（尤其 `mtd_layout`、`mtd_layout_label`、`mtdparts`、`mtdids`）。
 
-> 阶段 1 Bot 已通过只读 SSH 备份了 `/dev/mtd0..mtd4` 原始镜像、U-Boot 环境文本和 `sysupgrade -b` 配置包（见回报中的备份目录与 SHA256）。**注意：这些是 112M 现状备份，不含更早被覆盖的原厂 MAC 数据；不能代替你现场再从 Web UI 导出一份整片备份。**
+> **阶段 1 的设备只读 SSH 备份没有做成**：本轮开始时 WSL 所在网络为 `192.168.10.4/24`，已无 `192.168.1.0/24` 路由，`192.168.1.1` 的 22/80 都超时。所以**目前没有任何设备备份文件，本手册第 3 节的现场整片备份是你唯一的一份**，必须先完成并核对后才能继续。它不含更早被覆盖的原厂 MAC 数据。
 
 ---
 
@@ -225,7 +233,7 @@ ubus call system board              # 确认 release/board 正常
 5. **Firmware update**：若出现布局下拉，选 `immortalwrt-112m`；上传并 Update 112M 回退镜像（`*-h3c_magic-nx30-pro-112m-...sysupgrade.itb`），核对文件名/大小/布局后再写入。
 6. 等待重启，确认回到 112M 可启动状态。
 
-> 回退恢复的是旧 112M 布局与可启动性；新 64M 写入过程中擦掉的旧 rootfs/overlay 不会回来。112M 回退镜像的 SHA256 见阶段 1 回报。
+> 回退恢复的是旧 112M 布局与可启动性；新 64M 写入过程中擦掉的旧 rootfs/overlay 不会回来。112M 回退 sysupgrade 镜像：36,663,581 B，SHA256 `47ac1c34f8e6490525260de8a33766a513b3d9bdc2794dfceb37ac917dbbf999`；initramfs-recovery 镜像：31,326,208 B，SHA256 `12b7205804d527adc12047c44468fb9f761b5506fa417972b70794df66b38102`。
 
 ### 9.2 进不了 Web UI / 无法启动
 
