@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed unless the NX30 Pro 64M source and FIT payloads match upstream layout."""
+"""Fail closed unless the NX30 Pro source selection and FIT payloads match upstream layout."""
 import hashlib
 import json
 import re
@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 BOARD = b'h3c,magic-nx30-pro'
-PROFILE = 'h3c_magic-nx30-pro-64m'
+PROFILE = 'h3c_magic-nx30-pro'
 LAYOUT = {
     'BL2': (0, 0x100000),
     'u-boot-env': (0x100000, 0x80000),
@@ -24,12 +24,17 @@ LAYOUT = {
 READ_ONLY = {'BL2', 'Factory', 'FIP', 'pdt_data', 'pdt_data_1', 'exp', 'plugin'}
 LEB = 126976
 TOTAL_PEB = 512  # 64 MiB ubi
-# Keep the same policy as the 112M build: 26 blocks of combined overhead/bad-block
-# reserve, then 64 usable blocks (7.75 MiB) for writable data. Also cap by PARTSIZE.
-FIT_LIMIT = min(48 * 2**20, (TOTAL_PEB - 26 - 64) * LEB)
+# Physical UBI budget: leave 26 PEB for UBI overhead/bad-block reserve and
+# 64 PEB for writable rootfs_data. This is independent of PARTSIZE, which
+# is intentionally left at the upstream template default.
+FIT_LIMIT = (TOTAL_PEB - 26 - 64) * LEB
 REQUIRED = {'kmod-mt_wifi', 'mtwifi-cfg-ucode', 'luci-app-mtwifi-cfg',
-            'luci-app-nikki', 'nikki'}
+            'tailscale', 'luci-app-tailscale-community',
+            'luci-i18n-tailscale-community-zh-cn'}
 FORBIDDEN = {'kmod-mt7915e', 'mt7981-wo-firmware'}
+REMOVED = {'ttyd', 'luci-app-ttyd', 'luci-i18n-ttyd-zh-cn',
+           'luci-app-nikki', 'luci-i18n-nikki-zh-cn', 'nikki', 'mihomo', 'mihomo-meta',
+           'kmod-dummy', 'ip-full', 'curl', 'yq'}
 
 
 def require(condition, message):
@@ -38,8 +43,9 @@ def require(condition, message):
 
 
 def source_check(source):
-    """Static check before compilation: DTS, device definition and .config."""
-    dts = source / 'target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro-64m.dts'
+    """Static check before compilation: upstream DTS, device definition and .config."""
+    dts = source / 'target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro.dts'
+    require(dts.is_file(), f'missing upstream DTS: {dts}')
     text = dts.read_text()
     pattern = re.compile(
         r'(?:[A-Za-z0-9_]+:\s*)?partition@[0-9a-f]+\s*\{\s*'
@@ -55,18 +61,33 @@ def source_check(source):
             'source DTS compatible mismatch')
     require('compatible = "linux,ubi";' in text and 'volname = "fit";' in text,
             'source DTS missing UBI fit volume')
+
     mk = (source / 'target/linux/mediatek/image/filogic.mk').read_text()
-    require('define Device/h3c_magic-nx30-pro-64m' in mk, '64M device not injected')
-    require('DEVICE_DTS := mt7981b-h3c-magic-nx30-pro-64m' in mk, 'wrong device DTS')
+    require(re.search(r'^define Device/h3c_magic-nx30-pro$', mk, re.M) is not None,
+            'upstream h3c_magic-nx30-pro device definition missing')
+    require('DEVICE_DTS := mt7981b-h3c-magic-nx30-pro' in mk, 'wrong upstream device DTS')
     require('IMAGE_SIZE := 65536k' in mk, 'IMAGE_SIZE is not 65536k')
+    require('define Device/h3c_magic-nx30-pro-64m' not in mk, 'custom 64M device injection present')
+    require(not (source / 'target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro-64m.dts').exists(),
+            'custom 64M DTS injection present')
+
     cfg = (source / '.config').read_text()
-    require(re.search(r'^CONFIG_TARGET_ROOTFS_PARTSIZE=48$', cfg, re.M) is not None,
-            'CONFIG_TARGET_ROOTFS_PARTSIZE is not 48')
-    require(f'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_{PROFILE}=y' in cfg,
-            '64M device not selected in .config')
-    require('CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_h3c_magic-nx30-pro-112m=y' not in cfg,
-            '112M device still selected')
-    print(f'source layout OK: {len(parts)} partitions; ubi=64MiB; FIT policy limit={FIT_LIMIT} bytes')
+    require(re.search(r'^CONFIG_TARGET_MULTI_PROFILE=y$', cfg, re.M) is not None,
+            'CONFIG_TARGET_MULTI_PROFILE is not enabled')
+    selected = re.findall(r'^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_(\S+)=y$', cfg, re.M)
+    require(selected == [PROFILE], f'expected only {PROFILE} selected, got {selected}')
+    require('h3c_magic-nx30-pro-64m' not in cfg, 'custom 64M profile still present in .config')
+    for pkg in sorted(REQUIRED):
+        require(re.search(rf'^CONFIG_PACKAGE_{re.escape(pkg)}=y$', cfg, re.M) is not None,
+                f'required package not enabled in .config: {pkg}')
+    for pkg in sorted(FORBIDDEN | REMOVED):
+        require(re.search(rf'^CONFIG_PACKAGE_{re.escape(pkg)}=[ym]$', cfg, re.M) is None,
+                f'forbidden package enabled in .config: {pkg}')
+
+    partsize = re.search(r'^CONFIG_TARGET_ROOTFS_PARTSIZE=(\d+)$', cfg, re.M)
+    partsize_text = f'{partsize.group(1)} MiB' if partsize else 'unset (upstream Kconfig default)'
+    print(f'source layout OK: {len(parts)} partitions; ubi=64MiB; selected={PROFILE}; '
+          f'ROOTFS_PARTSIZE={partsize_text}; FIT policy limit={FIT_LIMIT} bytes')
     for label in ('BL2', 'u-boot-env', 'Factory', 'FIP', 'ubi', 'pdt_data', 'pdt_data_1', 'exp', 'plugin'):
         off, size = LAYOUT[label]
         print(f'  {label:12s} 0x{off:07x} + 0x{size:07x}')
@@ -167,7 +188,7 @@ def images(source, output, config):
     packages = {row[0] for row in rows}
     require(not REQUIRED - packages, f'missing packages: {sorted(REQUIRED - packages)}')
     require(not FORBIDDEN & packages, f'conflicting mt76 packages: {sorted(FORBIDDEN & packages)}')
-    require(any(p == 'mihomo' or p.startswith('mihomo-') for p in packages), 'missing mihomo package')
+    require(not REMOVED & packages, f'removed packages still present: {sorted(REMOVED & packages)}')
     files = [manifest, *config.iterdir()]
     for name in ('profiles.json', 'config.buildinfo'):
         files.append(one(source, name))

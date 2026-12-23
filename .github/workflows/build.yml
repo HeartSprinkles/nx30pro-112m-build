@@ -1,4 +1,4 @@
-name: NX30 Pro 64M upstream layout (check/build, no publish)
+name: NX30 Pro upstream template (check/build, no publish)
 
 on:
   workflow_dispatch:
@@ -14,21 +14,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: nx30pro-64m-${{ github.ref }}-${{ inputs.mode }}
+  group: nx30pro-template-${{ github.ref }}-${{ inputs.mode }}
   cancel-in-progress: true
 
 env:
   REPO_URL: https://github.com/chasey-dev/immortalwrt-mt798x-rebase
   # 成功构建基线（2026-12-07，kernel 6.12.118），不随上游 25.12 分支漂移
   REPO_COMMIT: 974dbf44040bc1cfab57611729da0f231f8e68ae
-  NIKKI_FEED: https://github.com/nikkinikki-org/OpenWrt-nikki
-  DEVICE: h3c_magic-nx30-pro-64m
   TZ: Asia/Shanghai
   CACHE_VER: v2-64m
 
 jobs:
   firmware:
-    name: NX30 Pro 64M (${{ inputs.mode }})
+    name: NX30 Pro upstream template (${{ inputs.mode }})
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.mode == 'build' && 350 || 40 }}
 
@@ -85,19 +83,11 @@ jobs:
           echo "source commit: $(git log -1 --pretty='%H %s')"
           echo "kernel: $(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)"
 
-      - name: Add nikki feed
-        run: |
-          echo "src-git nikki ${NIKKI_FEED};main" >> openwrt/feeds.conf.default
-          tail -n 3 openwrt/feeds.conf.default
-
       - name: Update and install feeds
         run: |
           cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
-
-      - name: Apply NX30 Pro 64M support
-        run: bash scripts/apply-nx30pro-64m.sh openwrt
 
       - name: Configure
         run: |
