@@ -15,7 +15,8 @@
 | 分区布局 | 由上游 DTS 决定：64 MiB `ubi`（含 `fit` 卷）以及 `pdt_data`、`pdt_data_1`、`exp`、`plugin` 四个只读分区 |
 | `CONFIG_TARGET_ROOTFS_PARTSIZE` | 不在增量配置中强制赋值；使用上游模板 / Kconfig 默认值，校验脚本只读取并报告最终值 |
 | 软件包增量 | 仅启用 `tailscale`、`luci-app-tailscale-community`、`luci-i18n-tailscale-community-zh-cn` 与构建加速 `CONFIG_CCACHE=y`；其余跟随模板 |
-| 明确移除 | `ttyd`、`luci-app-ttyd`、`luci-i18n-ttyd-zh-cn`；`luci-app-nikki`、`luci-i18n-nikki-zh-cn`、`nikki`、`mihomo`、`mihomo-meta`；以及 `kmod-dummy`、`ip-full`、`curl`、`yq` |
+| 明确移除 | `ttyd`、`luci-app-ttyd`、`luci-i18n-ttyd-zh-cn`；`luci-app-nikki`、`luci-i18n-nikki-zh-cn`、`nikki`、`mihomo`、`mihomo-meta`；以及本地增量依赖 `ip-full`、`curl`、`yq` |
+| 模板默认依赖 | `hnat-detect`（上游 filogic `target.mk` 的 `DEFAULT_PACKAGES`）显式依赖 `kmod-dummy`；两者属于上游模板默认链路，不是 nikki 专属依赖，因此保留并校验，不误删 HNAT 检测工具 |
 | WiFi | 保留模板的 MTK 闭源 `mt_wifi` 方案；校验脚本拒绝 `kmod-mt7915e` / `mt7981-wo-firmware` 混入 |
 | 触发 | 仅 `workflow_dispatch`；`mode=check` 或 `mode=build` |
 

@@ -90,14 +90,22 @@ for pkg in tailscale luci-app-tailscale-community luci-i18n-tailscale-community-
 		|| { echo "::error::${pkg} 未被选中"; rc=1; }
 done
 
-# 已删除的 ttyd / nikki 系及其专属依赖不得重新进入 .config。
+# 已删除的 ttyd / nikki 系及其本地增量依赖不得重新进入 .config。
 for pkg in ttyd luci-app-ttyd luci-i18n-ttyd-zh-cn \
 	luci-app-nikki luci-i18n-nikki-zh-cn nikki mihomo mihomo-meta \
-	kmod-dummy ip-full curl yq; do
+	ip-full curl yq; do
 	if grep -qE "^CONFIG_PACKAGE_${pkg}=[ym]$" .config; then
 		echo "::error::已删除软件包 ${pkg} 仍被选中"
 		rc=1
 	fi
+done
+
+# kmod-dummy 不是本地增量：上游 target/linux/mediatek/filogic/target.mk 的
+# DEFAULT_PACKAGES 含 hnat-detect，而 hnat-detect 显式依赖 kmod-dummy。
+# 保留模板默认的 HNAT 检测链路，不能把它误当成 nikki 专属依赖删除。
+for pkg in hnat-detect kmod-dummy; do
+	grep -qx "CONFIG_PACKAGE_${pkg}=y" .config \
+		|| { echo "::error::模板默认依赖 ${pkg} 未被选中"; rc=1; }
 done
 
 # WiFi：本树用的是 MTK 闭源 mt_wifi（mtk-openwrt-feeds），不是开源 mt76。

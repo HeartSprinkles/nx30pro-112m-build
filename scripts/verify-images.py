@@ -34,7 +34,10 @@ REQUIRED = {'kmod-mt_wifi', 'mtwifi-cfg-ucode', 'luci-app-mtwifi-cfg',
 FORBIDDEN = {'kmod-mt7915e', 'mt7981-wo-firmware'}
 REMOVED = {'ttyd', 'luci-app-ttyd', 'luci-i18n-ttyd-zh-cn',
            'luci-app-nikki', 'luci-i18n-nikki-zh-cn', 'nikki', 'mihomo', 'mihomo-meta',
-           'kmod-dummy', 'ip-full', 'curl', 'yq'}
+           'ip-full', 'curl', 'yq'}
+# These are upstream template defaults, not local increments: filogic target.mk
+# adds hnat-detect, whose Makefile explicitly depends on kmod-dummy.
+TEMPLATE_DEPS = {'hnat-detect', 'kmod-dummy'}
 
 
 def require(condition, message):
@@ -77,7 +80,7 @@ def source_check(source):
     selected = re.findall(r'^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_(\S+)=y$', cfg, re.M)
     require(selected == [PROFILE], f'expected only {PROFILE} selected, got {selected}')
     require('h3c_magic-nx30-pro-64m' not in cfg, 'custom 64M profile still present in .config')
-    for pkg in sorted(REQUIRED):
+    for pkg in sorted(REQUIRED | TEMPLATE_DEPS):
         require(re.search(rf'^CONFIG_PACKAGE_{re.escape(pkg)}=y$', cfg, re.M) is not None,
                 f'required package not enabled in .config: {pkg}')
     for pkg in sorted(FORBIDDEN | REMOVED):
