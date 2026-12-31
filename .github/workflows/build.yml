@@ -22,7 +22,8 @@ env:
   # 成功构建基线（2026-12-07，kernel 6.12.118），不随上游 25.12 分支漂移
   REPO_COMMIT: 974dbf44040bc1cfab57611729da0f231f8e68ae
   TZ: Asia/Shanghai
-  CACHE_VER: v2-64m
+  CACHE_VER: v3-64m
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   firmware:
@@ -35,6 +36,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Validate build scripts
+        run: |
+          python3 -m unittest discover -s tests -v
+          bash -n scripts/configure.sh
 
       - name: Install configuration prerequisites
         if: inputs.mode == 'check'
@@ -98,6 +104,12 @@ jobs:
           cp configs/nx30pro-64m.config verified-config/
           printf '%s\n' "${REPO_COMMIT}" > verified-config/source.commit
           printf '%s\n' "${GITHUB_SHA}" > verified-config/builder.commit
+          for feed in openwrt/feeds/*; do
+            if [ -d "$feed/.git" ]; then
+              printf '%s %s\n' "${feed##*/}" "$(git -C "$feed" rev-parse HEAD)"
+            fi
+          done > verified-config/feeds.commits
+          test -s verified-config/feeds.commits
 
       - name: Static layout verification (source DTS, device, .config)
         run: python3 scripts/verify-images.py config openwrt | tee verified-config/config-report.txt
@@ -115,10 +127,10 @@ jobs:
         if: inputs.mode == 'build'
         uses: actions/cache@v4
         with:
-          path: ~/.ccache
-          key: nx30-ccache-${{ env.CACHE_VER }}-${{ env.REPO_COMMIT }}-${{ github.run_id }}
+          path: openwrt/.ccache
+          key: nx30-ccache-${{ env.CACHE_VER }}-${{ runner.os }}-${{ runner.arch }}-${{ env.REPO_COMMIT }}-${{ hashFiles('verified-config/firmware.config') }}-${{ github.run_id }}
           restore-keys: |
-            nx30-ccache-${{ env.CACHE_VER }}-${{ env.REPO_COMMIT }}-
+            nx30-ccache-${{ env.CACHE_VER }}-${{ runner.os }}-${{ runner.arch }}-${{ env.REPO_COMMIT }}-${{ hashFiles('verified-config/firmware.config') }}-
 
       - name: Download package sources
         if: inputs.mode == 'build'
@@ -132,6 +144,8 @@ jobs:
         run: |
           set -o pipefail
           cd openwrt
+          export CCACHE_DIR="$PWD/.ccache"
+          mkdir -p "$CCACHE_DIR"
           ccache -M 2G >/dev/null 2>&1 || true
           ccache -z >/dev/null 2>&1 || true
           make -j"$(nproc)" 2>&1 | tee ../build.log
@@ -151,8 +165,7 @@ jobs:
         run: |
           set -o pipefail
           python3 scripts/verify-images.py images \
-            openwrt/bin/targets/mediatek/filogic artifacts verified-config | tee image-report.txt
-          cp image-report.txt artifacts/
+            openwrt/bin/targets/mediatek/filogic artifacts verified-config
 
       - name: Upload firmware artifact
         if: inputs.mode == 'build'

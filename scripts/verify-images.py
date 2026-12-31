@@ -66,10 +66,14 @@ def source_check(source):
             'source DTS missing UBI fit volume')
 
     mk = (source / 'target/linux/mediatek/image/filogic.mk').read_text()
-    require(re.search(r'^define Device/h3c_magic-nx30-pro$', mk, re.M) is not None,
+    device = re.search(r'^define Device/h3c_magic-nx30-pro\n(.*?)^endef$', mk, re.M | re.S)
+    require(device is not None,
             'upstream h3c_magic-nx30-pro device definition missing')
-    require('DEVICE_DTS := mt7981b-h3c-magic-nx30-pro' in mk, 'wrong upstream device DTS')
-    require('IMAGE_SIZE := 65536k' in mk, 'IMAGE_SIZE is not 65536k')
+    definition = device.group(1)
+    require(re.search(r'^\s*DEVICE_DTS\s*:=\s*mt7981b-h3c-magic-nx30-pro\s*$', definition, re.M),
+            'wrong upstream device DTS')
+    require(re.search(r'^\s*IMAGE_SIZE\s*:=\s*65536k\s*$', definition, re.M),
+            'NX30 Pro IMAGE_SIZE is not 65536k')
     require('define Device/h3c_magic-nx30-pro-64m' not in mk, 'custom 64M device injection present')
     require(not (source / 'target/linux/mediatek/dts/mt7981b-h3c-magic-nx30-pro-64m.dts').exists(),
             'custom 64M DTS injection present')
@@ -175,7 +179,9 @@ def verify(path, recovery):
         metadata, _ = json.JSONDecoder().raw_decode(data[start:].decode('utf-8', errors='replace'))
         require(BOARD.decode() in metadata['supported_devices'], 'sysupgrade does not support board')
         require(metadata['version']['board'] == PROFILE, 'wrong image profile')
-    print(f'{path.name}: {len(data)} bytes; 64M layout OK; {", ".join(sorted(types))}')
+    report = f'{path.name}: {len(data)} bytes; 64M layout OK; {", ".join(sorted(types))}'
+    print(report)
+    return report
 
 
 def one(directory, pattern):
@@ -189,18 +195,23 @@ def images(source, output, config):
     manifest = one(source, '*.manifest')
     rows = [line.split() for line in manifest.read_text().splitlines() if line.strip()]
     packages = {row[0] for row in rows}
-    require(not REQUIRED - packages, f'missing packages: {sorted(REQUIRED - packages)}')
+    required = REQUIRED | TEMPLATE_DEPS
+    require(not required - packages, f'missing packages: {sorted(required - packages)}')
     require(not FORBIDDEN & packages, f'conflicting mt76 packages: {sorted(FORBIDDEN & packages)}')
     require(not REMOVED & packages, f'removed packages still present: {sorted(REMOVED & packages)}')
     files = [manifest, *config.iterdir()]
-    for name in ('profiles.json', 'config.buildinfo'):
+    for name in ('profiles.json', 'config.buildinfo', 'feeds.buildinfo', 'version.buildinfo'):
+        if name in ('feeds.buildinfo', 'version.buildinfo') and not (source / name).exists():
+            continue
         files.append(one(source, name))
+    reports = []
     for ending, recovery in [('initramfs-recovery.itb', True), ('squashfs-sysupgrade.itb', False)]:
         image = one(source, f'*-{PROFILE}-{ending}')
-        verify(image, recovery)
+        reports.append(verify(image, recovery))
         files.append(image)
     for file in files:
         shutil.copy2(file, output / file.name)
+    (output / 'image-report.txt').write_text('\n'.join(reports) + '\n', encoding='utf-8')
     with (output / 'sha256sums').open('w') as index:
         for file in sorted(output.iterdir()):
             if file.name != 'sha256sums':

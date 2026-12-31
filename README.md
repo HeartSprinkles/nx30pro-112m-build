@@ -46,7 +46,7 @@ python3 scripts/verify-images.py config openwrt
 python3 scripts/verify-images.py images openwrt/bin/targets/mediatek/filogic artifacts verified-config
 ```
 
-- 源码 / `.config`：检查上游 DTS 的 model、compatible、只读属性、九段分区与 `ubi` 内的 `fit` 卷；检查上游 `Device/h3c_magic-nx30-pro`、`IMAGE_SIZE := 65536k`、`DEVICE_DTS`；确认没有 `-64m` 自定义注入，且最终只选择 `h3c_magic-nx30-pro` 一个设备。校验不要求 `PARTSIZE=48`，只打印最终值或 `unset (upstream Kconfig default)`。
+- 源码 / `.config`：检查上游 DTS 的 model、compatible、只读属性、九段分区与 `ubi` 内的 `fit` 卷；`IMAGE_SIZE := 65536k` 和 `DEVICE_DTS` 必须位于上游 `Device/h3c_magic-nx30-pro` 自己的定义内，其他设备的同名字段不能让错误配置通过；确认没有 `-64m` 自定义注入，且最终只选择 `h3c_magic-nx30-pro` 一个设备。校验不要求 `PARTSIZE=48`，只打印最终值或 `unset (upstream Kconfig default)`。
 - 镜像：从 manifest 检查 Tailscale 三包存在、移除包和冲突 mt76 包不存在；解析两个 FIT，校验 payload 类型、SquashFS 魔数、内嵌 DTB 的板型与分区布局、sysupgrade 元数据的板型与 profile；FIT 不得超过按 64 MiB UBI 预算计算的 53,583,872 字节物理上限（为 UBI 开销 / 坏块保留与 `rootfs_data` 留出空间，独立于 `PARTSIZE`）。
 
 ## 目录结构
@@ -79,3 +79,5 @@ python3 scripts/verify-images.py images openwrt/bin/targets/mediatek/filogic art
 - 本仓库不构建或刷写 BL2 / FIP / U-Boot，也不包含现场刷机步骤；构建产物只作为 artifact 留存。
 - 不硬编码 rootfs 分区大小；若上游模板默认值变化，以最终 `.config` 与镜像校验报告为准。UBI 中可写 `rootfs_data` 的实际空间取决于 FIT 大小与 UBI 开销，不是固定的 48 MiB。
 - 校验失败时构建应失败，不绕过 `scripts/verify-images.py`。
+- 编译缓存恢复和保存使用源码实际的 `openwrt/.ccache`；命令行统计、容量设置与编译使用同一目录。缓存键包含源码提交、runner 系统 / 架构和最终 `.config`，并按编译器内容检查复用条件。
+- `image-report.txt` 在生成 `sha256sums` 之前写入，校验和覆盖全部 Artifact 文件。最终配置记录中附带本次 Git feeds 的实际提交；上游 `feeds.buildinfo` / `version.buildinfo` 存在时一并保存。
