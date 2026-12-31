@@ -20,17 +20,20 @@ env:
   DEVICE: h3c_magic-nx30-pro-112m
   TZ: Asia/Shanghai
   # 改这个值可以强制让编译缓存失效（源码大版本升级、gcc 变动时用）
-  CACHE_VER: v1
+  CACHE_VER: v2
+  CCACHE_COMPILERCHECK: content
 
 jobs:
   build:
     name: Build ${{ github.ref_name }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 350
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Prepare runner (info + free disk)
         run: |
@@ -58,14 +61,6 @@ jobs:
             python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
             texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd time
 
-      - name: Restore ccache
-        uses: actions/cache@v4
-        with:
-          path: ~/.ccache
-          key: ccache-${{ env.REPO_BRANCH }}-${{ github.run_id }}
-          restore-keys: |
-            ccache-${{ env.REPO_BRANCH }}-
-
       - name: Clone ImmortalWrt source
         run: |
           git clone --depth 1 -b "${REPO_BRANCH}" "${REPO_URL}" openwrt
@@ -73,31 +68,14 @@ jobs:
           echo "source commit: $(git log -1 --pretty='%H %s')"
           echo "kernel: $(sed -n 's/^KERNEL_PATCHVER:=//p' target/linux/mediatek/Makefile)"
 
-      # 关键提速点：工具链(交叉编译器) + host 工具 是单次构建里最贵的一段
-      # (约 45~60 分钟)。它们只跟源码分支/gcc 版本有关，跟我们的 DTS/软件包无关，
-      # 缓存下来后续构建直接复用，不用每次从头编。
-      # dl/ 是源码包缓存，命中后能省掉几分钟下载，也避免上游抽风导致失败。
-      - name: Restore build cache (dl + toolchain + host tools)
-        id: buildcache
+      # 源码下载包由构建系统校验摘要，可以跨源码提交复用。
+      - name: Restore download cache
         uses: actions/cache@v4
         with:
-          path: |
-            openwrt/dl
-            openwrt/build_dir/host
-            openwrt/build_dir/toolchain-*
-            openwrt/staging_dir/host
-            openwrt/staging_dir/toolchain-*
-          key: owrt-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-${{ hashFiles('configs/**', 'device/**', 'dts/**') }}
+          path: openwrt/dl
+          key: downloads-${{ env.CACHE_VER }}-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
-            owrt-${{ env.CACHE_VER }}-${{ env.REPO_BRANCH }}-
-
-      - name: Cache status
-        run: |
-          if [ "${{ steps.buildcache.outputs.cache-hit }}" = "true" ]; then
-            echo "✅ 命中缓存：跳过工具链/host 工具编译"
-          else
-            echo "❌ 未命中（首次或配置有变更），本次会全量编工具链"
-          fi
+            downloads-${{ env.CACHE_VER }}-${{ runner.os }}-
 
       - name: Add nikki feed
         run: |
@@ -125,6 +103,47 @@ jobs:
           echo "--- 关键行 ---"
           grep -E 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_.*=y|CONFIG_PACKAGE_(luci-app-nikki|mihomo)|CONFIG_CCACHE|CONFIG_DEVEL' .config || true
 
+      - name: Record build inputs
+        run: |
+          mkdir -p build-info
+          cp openwrt/.config build-info/firmware.config
+          git -C openwrt rev-parse HEAD > build-info/source.commit
+          printf '%s\n' "${ImageOS}-${ImageVersion}" > build-info/runner-image.txt
+          dpkg-query -W > build-info/host-packages.txt
+          for feed in openwrt/feeds/*; do
+            if [ -d "$feed/.git" ]; then
+              printf '%s %s\n' "${feed##*/}" "$(git -C "$feed" rev-parse HEAD)"
+            fi
+          done > build-info/feeds.commits
+          test -s build-info/feeds.commits
+
+      # 已编译的工具链只允许精确命中；不能回退到其他源码、feed 或配置。
+      - name: Restore build cache (toolchain + host tools)
+        id: buildcache
+        uses: actions/cache@v4
+        with:
+          path: |
+            openwrt/build_dir/host
+            openwrt/build_dir/toolchain-*
+            openwrt/staging_dir/host
+            openwrt/staging_dir/toolchain-*
+          key: tools-${{ env.CACHE_VER }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build-info/**', 'scripts/**', 'device/**', 'dts/**', '.github/workflows/build.yml') }}
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-${{ env.CACHE_VER }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build-info/**') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ env.CACHE_VER }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('build-info/**') }}-
+
+      - name: Cache status
+        env:
+          CACHE_HIT: ${{ steps.buildcache.outputs.cache-hit }}
+        run: |
+          echo "Toolchain/host cache exact match: ${CACHE_HIT:-false}"
+          echo "make will still check whether cached outputs need rebuilding"
+
       - name: Download package sources
         continue-on-error: true
         run: |
@@ -149,48 +168,23 @@ jobs:
           path: openwrt/build.log
           if-no-files-found: ignore
 
-      # .config / config.buildinfo 在 ImmortalWrt 里会被裁剪，不可靠；
-      # .manifest 才是最终进镜像的包清单。
-      # WiFi 走 MTK 闭源 mt_wifi（mtk-openwrt-feeds），不是开源 mt76。
-      - name: Verify image contents
-        run: |
-          cd openwrt/bin/targets/mediatek/filogic
-          MAN="$(ls *.manifest 2>/dev/null | head -1 || true)"
-          if [ -z "$MAN" ]; then echo "::warning::未找到 .manifest，跳过校验"; exit 0; fi
-          echo "manifest: $MAN"
-          rc=0
-          for p in kmod-mt_wifi mtwifi-cfg-ucode luci-app-mtwifi-cfg \
-                   luci-app-nikki nikki mihomo; do
-            if grep -qE "^${p}[[:space:]-]" "$MAN"; then
-              echo "✓ $p"
-            else
-              echo "::error::镜像里缺少 $p"
-              rc=1
-            fi
-          done
-          # 反向检查：mt76 与 mt_wifi 抢同一硬件，不能共存
-          if grep -qE '^kmod-mt7915e[[:space:]-]' "$MAN"; then
-            echo "::error::镜像里同时出现 kmod-mt7915e（开源 mt76），会与 mt_wifi 冲突"
-            rc=1
-          fi
-          if [ "$rc" != "0" ]; then
-            echo "--- 实际包含的相关包 ---"
-            grep -iE "mt_wifi|mtwifi|mt79|wpad|nikki|mihomo" "$MAN" || true
-            exit 1
-          fi
-          echo "--- WiFi 相关包 ---"
-          grep -iE "mt_wifi|mtwifi|wpad" "$MAN"
+      - name: Verify image contents and capacity
+        run: python3 scripts/verify-images.py openwrt/bin/targets/mediatek/filogic
 
       - name: Collect firmware
         run: |
           mkdir -p artifacts
+          cp build-info/* artifacts/
           ls -lh openwrt/bin/targets/mediatek/filogic/
           find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -type f \
             \( -name '*sysupgrade.itb' -o -name '*recovery.itb' -o -name 'sha256sums' \
                -o -name 'profiles.json' -o -name 'config.buildinfo' -o -name '*.manifest' \
-               -o -name 'feeds.buildinfo' \) \
+               -o -name 'feeds.buildinfo' -o -name 'version.buildinfo' \) \
             -exec cp -v {} artifacts/ \;
           ls -lh artifacts/
+          cd artifacts
+          find . -maxdepth 1 -type f ! -name sha256sums -printf '%f\0' | \
+            sort -z | xargs -0 sha256sum > sha256sums
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
@@ -200,9 +194,10 @@ jobs:
           if-no-files-found: error
           compression-level: 6
 
-      # 每次构建成功都发 Release（不再只限打 tag）。
+      # main / tag 构建成功后发布；修复分支只上传 Artifact，方便验证。
       # 打 tag 触发时用该 tag；手动触发时用 v25.12-112m-YYYYMMDD-HHMM。
       - name: Make release tag
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         id: rel
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
@@ -214,6 +209,7 @@ jobs:
           echo "release tag: ${tag}"
 
       - name: Publish release
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.rel.outputs.tag }}
@@ -239,5 +235,6 @@ jobs:
             3. 固件升级页上传 `*-sysupgrade.itb`；`*-recovery.itb` 可内存启动验证
             4. 刷机前记录原机 MAC（112M 布局会覆盖 `pdt_data_1`）
 
-            > 本固件在 `bl-mt798x default`（NMBM）变体上实测可启动：该闪存 0 坏块、
-            > NMBM 映射恒等，内核虽无 NMBM 驱动也能正确读取。
+            > 内核直接访问 NAND，不含 NMBM 映射驱动。U-Boot 必须使用一致的 NAND 访问方式，
+            > 并支持从 UBI `fit` 卷启动。不能以“0 坏块”或一次启动成功认定 NMBM 兼容。
+            > 本次构建和镜像检查无法验证设备上的引导链；不满足前置条件时不要刷写。

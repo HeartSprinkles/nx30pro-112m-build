@@ -33,7 +33,7 @@
 4. 约 1.5~3 小时后（实测 1 小时 32 分；`mihomo-meta` 要从源码编译），在本次运行页面的 **Artifacts** 下载 `immortalwrt-h3c_magic-nx30-pro-112m`。
    也可以打 tag 触发：`git tag v1.0 && git push origin v1.0`。
 
-> **每次构建成功都会自动发布 Release**（无需手动操作）：手动触发时 tag 为
+> **`main` 或 tag 构建成功会自动发布 Release**：修复分支仅上传 Artifact。`main` 手动触发时 tag 为
 > `v25.12-112m-YYYYMMDD-HHMM`，打 tag 触发时直接用你的 tag。正文会带上源码、分区、
 > WiFi 方案和刷机要点，产物含 `sysupgrade.itb` / `recovery.itb` / `sha256sums` / `.manifest` 等。
 
@@ -51,6 +51,8 @@
 ├── device/h3c_magic-nx30-pro-112m.mk    # 设备定义，追加到 filogic.mk
 ├── dts/mt7981b-h3c-magic-nx30-pro-112m.dts   # 112M 分区设备树
 ├── scripts/apply-nx30pro-112m.sh        # 注入 DTS/设备定义，含 MAC 降级补丁
+├── scripts/nx30pro-mac.sh               # 按读取结果与格式校验 MAC 来源
+├── scripts/verify-images.py             # 必需产物 / 软件包 / 容量硬校验
 └── scripts/configure.sh                 # 模板 → 裁设备 → 叠加增量 → defconfig → 硬校验
 ```
 
@@ -84,8 +86,11 @@
 ⚠️ **两个副作用，必须知道：**
 
 1. **原机 MAC 会丢**。原厂固件把以太网 MAC 以文本形式存在 `pdt_data_1` 分区里，大分区布局不再有这个分区。
-   构建脚本给 `board.d/02_network` 打了降级补丁（`pdt_data_1` → `Factory` → U-Boot 环境变量），
-   但**刷机前请先记下原 MAC**，刷完后在 LuCI「网络 → 接口 → 设备」里核对，必要时手动填：
+   构建脚本给 `board.d/02_network` 安装校验函数，依次尝试 `pdt_data_1`、`Factory` 和
+   U-Boot 环境中的 `ethaddr`，仅接受格式正确的非零单播 MAC。分区不存在时即使函数
+   返回成功，也会继续尝试下一个来源；全部失败时记录系统日志，不用空值计算 LAN MAC。
+   **后两个位置未保证保存原机 MAC，`fw_printenv` 也可能不可用，因此必须在刷机前记下原 MAC。**
+   刷完后在 LuCI「网络 → 接口 → 设备」里核对，必要时按记录手动恢复：
    ```sh
    # 在原厂/旧固件上执行
    mtd_get_mac_ascii pdt_data_1 ethaddr
@@ -104,26 +109,16 @@
 固件走的是 **OpenWrt U-Boot 布局**（`KERNEL_IN_UBI=1`，内核+rootfs 打包成 FIT 放进 UBI 卷 `fit`，
 内核用 `root=/dev/fit0` 挂根），所以 U-Boot 必须能**从 UBI 的 `fit` 卷启动 FIT**。
 
-实测这台机器的情况（`/sysinfo`、`/env/list` 读出来的）：
+**内核直接访问 NAND，没有 NMBM 映射驱动。U-Boot 必须采用一致的 NAND 访问方式。**
+如果启动日志或环境显示通过 `nmbm0` 读写，就不能把此固件当作已验证兼容的刷写目标。
+即使当前报告 0 坏块、映射恒等，后续 NMBM 重映射仍可能使 U-Boot 和内核看到不同数据。
 
-```
-U-Boot 2025.07.1-Mediatek  384fdd8  build_variant=default   ← NMBM 开启
-mtdids   = nmbm0=nmbm0
-mtdparts = nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
-nmbm0 bad     → 空（0 坏块）
-nmbm0 mapping → 空（逻辑块 == 物理块）
-```
+不要仅凭 `default` / `ubootmod` 变体名称判定兼容。刷写前应从对应引导链的说明、启动日志
+和实际 MTD 映射确认：NAND 访问方式一致、支持 UBI `fit` 卷启动、`ubi` 起点与大小一致。
+历史上的单机启动记录不构成对其他设备或长期运行的保证。
 
-结论：**`default` 变体也能用，不需要换成 `ubootmod`**。原因有两条：
-
-1. 这个 u-boot 虽然叫 default，但已经支持从 UBI 卷 `fit` 启动 FIT（刷入时日志里是
-   `Updating volume 'fit' ... OK`），并且内置了 `immortalwrt-112m` 布局；
-2. 我们的内核**没有 NMBM 驱动**，但该闪存 0 坏块、NMBM 映射恒等，所以内核按裸 NAND 读到的
-   数据与 u-boot 通过 `nmbm0` 写入的完全一致——已实机验证可正常启动。
-
-> 唯一需要留意的长期风险：如果这块闪存将来出现坏块，u-boot 的 NMBM 会把坏块重映射到别处，
-> 而内核按裸地址读就会错位。真遇到这种情况，再换 `ubootmod` 变体（关 NMBM）即可，
-> 那一步要动 BL2、有变砖风险，需备好 TTL + [mtk_uartboot](https://github.com/981213/mtk_uartboot)。
+构建检查无法检测设备上的 BL2/FIP/U-Boot，也不会自动更换引导链。前置条件不能确认时
+不要擦除或刷写。更换引导链应按该设备的专用文档执行，并准备整片备份与串口恢复手段。
 
 ### 4.1 备份（务必）
 
@@ -133,14 +128,14 @@ nmbm0 mapping → 空（逻辑块 == 物理块）
 ### 4.2 确认 ubi 分区是 112M
 
 在 Web UI 首页确认 `MTD layout` 显示为 `immortalwrt-112m`，`ubi` 分区为 **112M / 114688k**。
-本机出厂即是这个值，一般无需改动：
+`ubi` 起点应为 `0x580000`。分区描述示意如下，`<NAND标识>` 必须取自已确认兼容的实际引导链：
 
 ```
-mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
+mtdparts=<NAND标识>:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 ```
 
-如果显示的是原厂 64M 布局，在 **环境变量 / Environment** 页面改成上面这行（`nmbm0` 前缀要与
-`mtdids` 一致，不要写成 `spi-nand0`），保存并重启后再确认。
+如果显示原厂 64M 布局，先确认第 4.0 节的引导链条件，再按其文档修改分区配置。
+NAND 标识必须与实际 `mtdids` 一致；不要直接复制占位符，也不要为套用示例改写 `mtdids`。
 
 > 必须写死 `112M`（或 `114688k`），不要用 `-(ubi)`。`-` 表示“到 flash 末尾”（约 122.5M），
 > 与内核 DTS 里的 112M 不一致，会导致 UBI 挂载失败。
@@ -163,7 +158,8 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 
 - **主题**：`luci-theme-argon`（模板自带）。
 - **nikki**：菜单「服务 → Nikki」，导入订阅后开启即可；内核是 `mihomo`（本固件里由 `mihomo-meta` 提供）。
-- **overlay 空间**：`df -h` 应能看到 ~110M 左右的可用空间。
+- **overlay 空间**：112 MiB 是整个 UBI 分区，包含 FIT、UBI 开销、坏块预留和 overlay。
+  实际可用空间应以 `df -h` 为准，不会固定有 110 MiB。
 
 ---
 
@@ -172,7 +168,7 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 | 想改什么 | 改哪里 |
 | --- | --- |
 | 加软件包 | `configs/nx30pro-112m.config` 里加 `CONFIG_PACKAGE_xxx=y` |
-| 改分区大小 | 同时改三处：DTS 的 `reg`、`device/*.mk` 的 `IMAGE_SIZE`、刷机时的 `mtdparts` |
+| 改分区大小 | 同步修改 DTS 的 `reg`、`device/*.mk` 的 `IMAGE_SIZE`、`scripts/verify-images.py` 的容量预算和刷机时的 `mtdparts` |
 | 换/加主题 | 在 config 里加 `CONFIG_PACKAGE_luci-theme-xxx=y`（模板已带 argon，不再是 Glass） |
 | 换源码分支 | workflow 里的 `REPO_BRANCH`（注意其它分支不一定是 6.12 内核，DTS 目录结构可能不同） |
 
@@ -182,5 +178,10 @@ mtdparts=nmbm0:1024k(bl2),512k(u-boot-env),2048k(Factory),2048k(fip),112M(ubi)
 
 - **只编译一个设备**（模板 92 个里裁到 1），没有开 `CONFIG_ALL`；想加包请写进 `configs/nx30pro-112m.config`。
 - 大分区布局**不能**用官方 OpenWrt 的 `sysupgrade` 从原厂固件直升，只能走 U-Boot Web UI。
-- 如果你把 `IMAGE_SIZE` 改小于实际 rootfs，编译最后一步会报 `Image too big`，按提示加大即可。
+- FIT 生成流程显式调用 `check-size`。发布前还要求唯一的 sysupgrade、recovery 和 manifest 均存在，
+  并校验必需软件包、FIT 文件头和容量；缺失或超限直接失败。112 MiB 分区按 128 KiB PEB、
+  124 KiB LEB 计算，预留 26 个 PEB 给 UBI / 环境卷 / 坏块，再预留 64 个 LEB 给 overlay；
+  sysupgrade 上限为 102342656 字节（97.60 MiB）。不要仅增大 `IMAGE_SIZE` 绕过实际闪存限制。
+- 工具链 / host 缓存只按实际源码提交、全部 Git feed 提交、最终 `.config`、runner 镜像版本及
+  本地构建脚本精确复用，不跨不同输入回退。下载缓存独立复用；实际构建输入随 Artifact 保存。
 - 本仓库不包含 U-Boot 的编译（用上游 bl-mt798x-dhcpd 的 Actions 即可），也不对你的设备安全负责——刷机前请备份。

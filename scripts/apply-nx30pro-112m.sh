@@ -27,37 +27,38 @@ else
 	cat "$SRC/device/h3c_magic-nx30-pro-112m.mk" >> "$FILOGIC_MK"
 fi
 
-echo "==> [3/3] 给 NX30 Pro 的 MAC 获取加降级链"
-# 112M 布局不再保留 pdt_data_1 分区，而 stock 的 02_network 正是从
-# pdt_data_1 里读 ASCII 文件 ethaddr 来取 MAC 的。这里追加
-# Factory / u-boot 环境变量 的降级读取，避免刷机后 MAC 随机。
-NET="$TOP/target/linux/mediatek/filogic/base-files/etc/board.d/02_network"
-if [ -f "$NET" ]; then
-	python3 - "$NET" <<'PY'
-import sys, io
+echo "==> [3/3] 安装经过校验的 MAC 读取函数"
+BASE="$TOP/target/linux/mediatek/filogic/base-files"
+install -D -m 0644 "$SRC/scripts/nx30pro-mac.sh" "$BASE/lib/functions/nx30pro-mac.sh"
+python3 - "$BASE/etc/board.d/02_network" <<'PY'
+import sys
+from pathlib import Path
 
-path = sys.argv[1]
-old = "mtd_get_mac_ascii pdt_data_1 ethaddr"
-new = ("mtd_get_mac_ascii pdt_data_1 ethaddr 2>/dev/null || "
-       "mtd_get_mac_ascii Factory ethaddr 2>/dev/null || "
-       "fw_printenv -n ethaddr 2>/dev/null")
-
-with io.open(path, "r", encoding="utf-8") as f:
-    src = f.read()
-
-if new in src:
-    print("    已打过补丁，跳过")
-elif old not in src:
-    print("    WARNING: 未找到 '%s'，02_network 结构可能已变化" % old)
-    sys.exit(0)
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+legacy = ("mtd_get_mac_ascii pdt_data_1 ethaddr 2>/dev/null || "
+          "mtd_get_mac_ascii Factory ethaddr 2>/dev/null || "
+          "fw_printenv -n ethaddr 2>/dev/null")
+text = text.replace(legacy, "mtd_get_mac_ascii pdt_data_1 ethaddr")
+old = '''		wan_mac=$(mtd_get_mac_ascii pdt_data_1 ethaddr)
+		lan_mac=$(macaddr_add "$wan_mac" 1)
+		label_mac=$wan_mac
+'''
+new = '''		. /lib/functions/nx30pro-mac.sh
+		wan_mac=$(nx30pro_get_mac) || wan_mac=
+		lan_mac=
+		if [ -n "$wan_mac" ]; then
+			lan_mac=$(macaddr_add "$wan_mac" 1)
+		fi
+		label_mac=$wan_mac
+'''
+if new in text:
+    print("    MAC patch already applied")
+elif text.count(old) != 1:
+    sys.exit("ERROR: upstream NX30 Pro MAC stanza changed; refusing to skip the patch")
 else:
-    src = src.replace(old, new)
-    with io.open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(src)
-    print("    已打补丁: %s" % path)
+    path.write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
+    print("    MAC patch applied")
 PY
-else
-	echo "    WARNING: 未找到 $NET，跳过"
-fi
 
 echo "==> 完成"

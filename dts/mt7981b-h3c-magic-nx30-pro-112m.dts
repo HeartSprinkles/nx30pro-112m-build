@@ -29,8 +29,11 @@
  *    whole point of this layout (much more space for rootfs_data / overlay).
  *  - The stock layout stores the ethernet MAC as an ASCII file "ethaddr" in
  *    the pdt_data_1 partition. That partition no longer exists here, so
- *    board.d/02_network is patched at build time to fall back to Factory /
- *    u-boot environment. Record the original MAC before flashing!
+ *    board.d/02_network validates each MAC lookup result before trying the
+ *    next source. Factory / U-Boot may not contain the original Ethernet
+ *    MAC; record and verify the original MAC before and after flashing!
+ *  - The kernel accesses raw NAND and has no NMBM mapping driver. U-Boot
+ *    must use a compatible NAND mapping; zero bad blocks is not proof.
  *  - U-Boot and the kernel must agree on the "ubi" partition size, otherwise
  *    UBI attach fails. See README for the flashing procedure.
  */

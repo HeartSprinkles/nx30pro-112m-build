@@ -27,7 +27,7 @@ define Device/h3c_magic-nx30-pro-112m
   KERNEL_INITRAMFS := kernel-bin | lzma | \
 	fit lzma $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb with-initrd | pad-to 64k
   IMAGE/sysupgrade.itb := append-kernel | \
-	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | append-metadata
+	fit gzip $$(KDIR)/image-$$(firstword $$(DEVICE_DTS)).dtb external-static-with-rootfs | append-metadata | check-size
   # WiFi 用 MTK 闭源驱动（mtk-openwrt-feeds 的 mt_wifi），不是开源 mt76。
   # 相关开关由 defconfig 模板统一打开，对所有设备生效，所以这里保持空：
   #   CONFIG_PACKAGE_kmod-mt_wifi=y            （KernelPackage/mt_wifi）
